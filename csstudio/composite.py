@@ -1,0 +1,322 @@
+"""Full-sheet 2K & 4K native pixel-lock composite pipeline (Seedream 5.5 + Nano Banana 3) with Eye/Nose/Lip proofs."""
+import json, time
+from pathlib import Path
+import cv2
+import numpy as np
+from .align import align_body_figure_silhouette, align_portrait_robust, align_rear_fixed_context, align_rgba_occluder_to_bgr
+from .landmarks import measure_landmark_proof
+from .layouts import REAR_LAYOUT, lab_median, scale_layout, strip_white_border_line, studio_wall_mask, to_lab, uniform_wall_color_match
+from .mask_engine import build_edit_windows, composite_bodies_vfx, composite_portrait_vfx, guard_panel, read_rear_permissions, rear_surface_vfx
+from .retinex import match_local_grain_bgr
+
+def collect_changed_islands(orig_bgr, out_bgr, layout):
+    H, W = orig_bgr.shape[:2]
+    cfg = scale_layout(layout, W, H)
+    diff_m = (orig_bgr != out_bgr).any(axis=2)
+    lo, lt = to_lab(orig_bgr), to_lab(out_bgr)
+    dE = np.sqrt(((lo - lt) ** 2).sum(axis=2))
+    bx, mid = cfg["body_join_x"], cfg["bisector_x"]
+    panel_boxes = [("front", (0, 0, mid, H)), ("rear", (mid, 0, bx, H))] + list(cfg["portraits"].items())
+    islands = []
+    min_px = max(20, int(round(20 * (cfg["scale"] ** 2))))
+    for pname, (x0, y0, x1, y1) in panel_boxes:
+        sub_m = diff_m[y0:y1, x0:x1]
+        if not sub_m.any():
+            continue
+        sub_de = dE[y0:y1, x0:x1]
+        dk = max(9, int(round(9 * cfg["scale"])) | 1)
+        merged = cv2.dilate(sub_m.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dk, dk)))
+        n_l, lbl, stats, _ = cv2.connectedComponentsWithStats(merged, 8)
+        for k in range(1, n_l):
+            m_k = sub_m & (lbl == k)
+            px_area = int(m_k.sum())
+            if px_area < min_px:
+                continue
+            ix, iy, iw, ih = int(stats[k, cv2.CC_STAT_LEFT]), int(stats[k, cv2.CC_STAT_TOP]), int(stats[k, cv2.CC_STAT_WIDTH]), int(stats[k, cv2.CC_STAT_HEIGHT])
+            islands.append({
+                "panel": pname,
+                "box_px": [x0 + ix, y0 + iy, x0 + ix + iw, y0 + iy + ih],
+                "box_norm": [round((x0 + ix) / W, 4), round((y0 + iy) / H, 4), round((x0 + ix + iw) / W, 4), round((y0 + iy + ih) / H, 4)],
+                "changed_px": px_area,
+                "area_pct": round(100.0 * px_area / (W * H), 3),
+                "mean_dE": round(float(sub_de[m_k].mean()), 2),
+                "max_dE": round(float(sub_de[m_k].max()), 2),
+            })
+    islands.sort(key=lambda d: d["changed_px"], reverse=True)
+    return islands[:25]
+
+def _load_edit_mask(path, W, H):
+    m = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if m is None: raise FileNotFoundError(f"Cannot read edit_mask: {path}")
+    if m.shape[:2] != (H, W):
+        m = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR)
+    b = (m > 127)
+    pad = max(5, int(round(min(W, H) * 0.01)))
+    return cv2.dilate(b.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))) > 0
+
+def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view", d1_anchor=None,
+                   config_path=None, retinex_detail=False, diff_out=None, edit_mask=None, occluder_matte=None):
+    t0 = time.time()
+    cfg_tune = json.loads(Path(config_path).read_text(encoding="utf-8")) if config_path else {}
+    use_retinex = bool(retinex_detail or cfg_tune.get("retinex_detail", False))
+
+    orig, cand_raw = cv2.imread(str(anchor)), cv2.imread(str(cand))
+    if orig is None: raise FileNotFoundError(f"Cannot read anchor: {anchor}")
+    if cand_raw is None: raise FileNotFoundError(f"Cannot read candidate: {cand}")
+    Ha, Wa = orig.shape[:2]; Hc, Wc = cand_raw.shape[:2]
+
+    # Native 2K or 4K layout scaling — NEVER downscales a 4K anchor!
+    cfg = scale_layout(layout, Wa, Ha)
+    rs = cfg["scale"]
+
+    upscaled_from_lower_res = Wc < Wa * 0.85
+    if (Wc, Hc) != (Wa, Ha):
+        nh = int(round(Hc * Wa / Wc))
+        cand_im = cv2.resize(cand_raw, (Wa, nh), interpolation=cv2.INTER_AREA if Wc > Wa else cv2.INTER_LANCZOS4)
+        cand_im = cv2.copyMakeBorder(cand_im, 0, Ha - nh, 0, 0, cv2.BORDER_REPLICATE) if nh < Ha else cand_im[:Ha, :Wa]
+    else:
+        cand_im = cand_raw.copy()
+
+    # Optional NB3 Level-3 Binary Edit Mask
+    em_path = edit_mask or cfg_tune.get("edit_mask")
+    edit_mask_full = _load_edit_mask(em_path, Wa, Ha) if em_path else None
+
+    # Optional NB3 SIFT-registered RGBA Foreground Occluder Shield
+    occ_path = occluder_matte or cfg_tune.get("occluder_matte")
+    occ_full, occ_info = (None, None)
+    if occ_path:
+        occ_raw, occ_info = align_rgba_occluder_to_bgr(occ_path, orig)
+        if occ_info.get("ok"):
+            occ_full = occ_raw
+
+    bg_luma = float(np.median([lab_median(orig, b)[0] for b in cfg["bg_boxes"].values()]) * 2.55)
+    out = orig.copy()
+    alpha_full = np.zeros((Ha, Wa), dtype=np.float32)
+    rep = {
+        "layout": layout, "geometry_id": cfg["geometry_id"],
+        "resolution_tier": cfg["resolution_tier"], "dims": [Wa, Ha], "raw_dims": [Wc, Hc],
+        "cross_res_upscaled": upscaled_from_lower_res, "panels": {},
+    }
+    if occ_info is not None:
+        rep["occluder_align"] = occ_info
+    if em_path:
+        rep["edit_mask_applied"] = True
+
+    windows = {}
+    if layout == REAR_LAYOUT:
+        permissions, how = read_rear_permissions(report_path)
+        rep["permissions_source"] = how
+        rep["locks"] = {}
+        for key, rule in permissions.items():
+            x, y, r, b = cfg["rear_panels"][key]
+            windows[key] = build_edit_windows((b - y, r - x), rule)
+
+    strip_px = max(6, int(round(6 * rs)))
+    for k, (x0, y0, x1, y1) in cfg["portraits"].items():
+        o_r, c_r = orig[y0:y1, x0:x1], cand_im[y0:y1, x0:x1]
+        occ_r = occ_full[y0:y1, x0:x1] if occ_full is not None else None
+        em_r = edit_mask_full[y0:y1, x0:x1] if edit_mask_full is not None else None
+        if k == "upper": c_r = strip_white_border_line(c_r, bg_luma, "bottom", strip_px)
+        elif k == "lower": c_r = strip_white_border_line(c_r, bg_luma, "top", strip_px)
+
+        if k == "rear_head":
+            allowed, detail, _ = windows[k]
+            if allowed.any():
+                c_r = strip_white_border_line(c_r, bg_luma, "top", strip_px)
+                c_al, ainfo = align_rear_fixed_context(c_r, o_r, allowed)
+                comp_r, al_r, cinfo = rear_surface_vfx(o_r, c_al, detail)
+            else:
+                comp_r, al_r = o_r.copy(), np.zeros(o_r.shape[:2], np.float32)
+                ainfo, cinfo = {"method": "immutable_parent"}, {"method": "exact_copy"}
+        else:
+            c_al, ainfo = align_portrait_robust(c_r, o_r)
+            comp_r, al_r, cinfo = composite_portrait_vfx(
+                o_r, c_al, is_small=(k in ("upper", "lower")), cfg_tune=cfg_tune,
+                retinex_detail=use_retinex, align_rms=float(ainfo.get("rms", 0.0)),
+                occ_alpha_panel=occ_r, edit_mask_panel=em_r, res_scale=rs,
+            )
+
+        if k in windows:
+            comp_r, al_r, rep["locks"][k] = guard_panel(o_r, comp_r, al_r, windows[k])
+            cinfo["bit_exact_pct"] = round(100.0 * float((comp_r == o_r).all(axis=2).mean()), 4)
+            cinfo["edit_area_pct"] = round(100.0 * float((al_r > 0).mean()), 4)
+        out[y0:y1, x0:x1] = comp_r
+        alpha_full[y0:y1, x0:x1] = al_r
+        rep["panels"][k] = {"align": ainfo, "comp": cinfo}
+
+    bx, mid = cfg["body_join_x"], cfg["bisector_x"]
+    o_bod, c_bod = orig[:, 0:bx], cand_im[:, 0:bx]
+    occ_bod = occ_full[:, 0:bx] if occ_full is not None else None
+    em_bod = edit_mask_full[:, 0:bx] if edit_mask_full is not None else None
+    c_bod_col, _ = uniform_wall_color_match(c_bod, o_bod)
+    c_bod_al = c_bod_col.copy()
+    b_align = {}
+    for bk, (sx0, sx1) in [("front", (0, mid)), ("rear", (mid, bx))]:
+        c_bod_al[:, sx0:sx1], b_align[bk] = align_body_figure_silhouette(c_bod_col[:, sx0:sx1], o_bod[:, sx0:sx1])
+    comp_b, al_b, cinfo_b = composite_bodies_vfx(o_bod, c_bod_al, retinex_detail=use_retinex, occ_alpha_bod=occ_bod, edit_mask_bod=em_bod, res_scale=rs)
+    out[:, 0:bx] = comp_b
+    alpha_full[:, 0:bx] = al_b
+    rep["panels"]["bodies"] = {"align": b_align, "comp": cinfo_b}
+
+    for bk in ("front", "rear"):
+        if bk not in windows:
+            continue
+        x, y, r, b = cfg["rear_panels"][bk]
+        sl = np.s_[y:b, x:r]
+        out[sl], alpha_full[sl], rep["locks"][bk] = guard_panel(orig[sl], out[sl], alpha_full[sl], windows[bk])
+
+    if cfg_tune.get("allow_boxes") or cfg_tune.get("protect_quads"):
+        allow_g = np.ones((Ha, Wa), dtype=bool)
+        if cfg_tune.get("allow_boxes"):
+            allow_g[:] = False
+            for b in cfg_tune["allow_boxes"]:
+                ax0, ay0, ax1, ay1 = [int(round(b[0] * Wa)), int(round(b[1] * Ha)), int(round(b[2] * Wa)), int(round(b[3] * Ha))]
+                allow_g[max(0, ay0):min(Ha, ay1), max(0, ax0):min(Wa, ax1)] = True
+        for pq in cfg_tune.get("protect_quads", []):
+            qm = np.zeros((Ha, Wa), dtype=np.uint8)
+            pts = np.array([[int(round(p[0] * Wa)), int(round(p[1] * Ha))] for p in pq], dtype=np.int32)
+            cv2.fillConvexPoly(qm, pts, 255)
+            allow_g[qm > 0] = False
+        out[~allow_g] = orig[~allow_g]
+        alpha_full[~allow_g] = 0.0
+
+    # Cross-resolution micro-grain restoration when compositing a 2K take onto a 4K master
+    active = alpha_full > 0.002
+    if upscaled_from_lower_res and active.any() and not use_retinex:
+        ring_g = (cv2.dilate(active.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))) > 0) & (~active)
+        out = match_local_grain_bgr(out, orig, alpha_full > 0.7, ring_g)
+
+    out[~active] = orig[~active]
+    alpha_full[~active] = 0.0
+
+    if layout == REAR_LAYOUT:
+        cinfo_b["bit_exact_pct"] = round(float((out[:, :bx] == o_bod).all(axis=2).mean() * 100.0), 4)
+        cinfo_b["edit_area_pct"] = round(float((alpha_full[:, :bx] > 0).mean() * 100.0), 4)
+        if Path(out_path).suffix.lower() != ".png":
+            raise ValueError("Write lossless PNG for pixel lock")
+    cv2.imwrite(str(out_path), out)
+
+    abs_diff = np.abs(out.astype(np.int16) - orig.astype(np.int16))
+    outside_max_diff = int(abs_diff[~active].max()) if (~active).any() else 0
+    unedited_px = int((~active).sum()); total_px = int(active.size); edited_px = int(active.sum())
+    unedited_exact_px = int(((out == orig).all(axis=2) & (~active)).sum())
+    occ_solid_max = None
+    if occ_full is not None and (occ_full >= 0.96).any():
+        occ_solid_max = int(abs_diff[occ_full >= 0.96].max())
+
+    cum_d1_max = None
+    if d1_anchor:
+        d1 = cv2.imread(str(d1_anchor))
+        if d1 is not None and d1.shape == orig.shape:
+            d1_unch = (orig == d1).all(axis=2) & (~active)
+            cum_d1_max = int(np.abs(out[d1_unch].astype(np.int16) - d1[d1_unch].astype(np.int16)).max()) if d1_unch.any() else 0
+
+    qc_lab, bg_ok = {}, True
+    wall_orig_full = studio_wall_mask(orig)
+    bg_boxes_eff = {}
+    for k, box in list(cfg["skin_boxes"].items()) + list(cfg["bg_boxes"].items()):
+        x0, y0, x1, y1 = box
+        used_fb = False
+        if k in cfg["bg_boxes"]:
+            if float(wall_orig_full[y0:y1, x0:x1].mean()) < 0.50 and k in cfg["wall_fallbacks"]:
+                fx0, fy0, fx1, fy1 = cfg["wall_fallbacks"][k]
+                if float(wall_orig_full[fy0:fy1, fx0:fx1].mean()) >= 0.50:
+                    x0, y0, x1, y1 = fx0, fy0, fx1, fy1
+                    used_fb = True
+            bg_boxes_eff[k] = (x0, y0, x1, y1)
+        la, lc = lab_median(orig, (x0, y0, x1, y1)), lab_median(out, (x0, y0, x1, y1))
+        dl = lc - la; dE = float(np.linalg.norm(dl))
+        be = float(((out[y0:y1, x0:x1] == orig[y0:y1, x0:x1]).all(axis=2)).mean() * 100.0)
+        entry = {"dL": round(float(dl[0]), 2), "da": round(float(dl[1]), 2), "db": round(float(dl[2]), 2), "dE": round(dE, 2), "bit_exact_pct": round(be, 1)}
+        if used_fb:
+            entry["sampled_open_wall_box"] = [x0, y0, x1, y1]
+        qc_lab[k] = entry
+        if k in cfg["bg_boxes"] and dE > 2.0:
+            bg_ok = False
+
+    bg_meds_out = [lab_median(out, b) for b in bg_boxes_eff.values()]
+    bg_meds_orig = [lab_median(orig, b) for b in bg_boxes_eff.values()]
+    panel_bg_dE = max(float(np.linalg.norm(a - b)) for a in bg_meds_out for b in bg_meds_out)
+    panel_bg_dE_orig = max(float(np.linalg.norm(a - b)) for a in bg_meds_orig for b in bg_meds_orig)
+    panel_bg_drift = abs(panel_bg_dE - panel_bg_dE_orig)
+
+    landmarks_qc = measure_landmark_proof(orig, out, cand_im, layout)
+    islands = collect_changed_islands(orig, out, layout)
+
+    rep["zero_change_proof"] = {
+        "total_pixels": total_px, "unedited_pixels": unedited_px,
+        "unedited_pct": round(100.0 * unedited_px / total_px, 2),
+        "unedited_bit_exact_pixels": unedited_exact_px,
+        "unedited_bit_exact_pct": round(100.0 * unedited_exact_px / max(1, unedited_px), 4),
+        "outside_max_diff": outside_max_diff,
+        "cumulative_outside_max_diff": cum_d1_max if cum_d1_max is not None else outside_max_diff,
+        "occluder_solid_max_diff": occ_solid_max,
+        "edited_pixels": edited_px, "edited_pct": round(100.0 * edited_px / total_px, 2),
+        "island_count": len(islands),
+    }
+    rep["landmarks_qc"] = landmarks_qc
+    rep["changed_islands"] = islands
+    rep["elapsed_s"] = round(time.time() - t0, 2)
+    rep["final_qc"] = {
+        "dims": [Wa, Ha], "resolution_tier": cfg["resolution_tier"],
+        "whole_bit_exact_pct": round(float(((out == orig).all(axis=2)).mean() * 100.0), 2),
+        "panel_bg_dE": round(panel_bg_dE, 2), "panel_bg_drift": round(panel_bg_drift, 2),
+        "outside_max_diff": outside_max_diff, "boxes": qc_lab,
+    }
+    rep["verdict"] = "PASS" if (bg_ok and panel_bg_drift <= 1.5 and outside_max_diff == 0 and occ_solid_max in (None, 0)) else "WARN_REVIEW"
+
+    if layout == REAR_LAYOUT:
+        if not np.array_equal(cv2.imread(str(out_path)), out):
+            raise IOError("PNG verification failed")
+        locked = all(s["ok"] for s in rep["locks"].values())
+        valid_align = not rep["panels"]["rear_head"]["align"].get("check_alignment", False)
+        rx0, ry0 = cfg["portraits"]["rear_head"][0], cfg["portraits"]["rear_head"][1]
+        sy0, sy1 = max(0, ry0 - int(round(4 * rs))), min(Ha, ry0 + int(round(6 * rs)))
+        strip = cv2.cvtColor(out[sy0:sy1, rx0 + 8:Wa - 8], cv2.COLOR_BGR2GRAY)
+        wall_val = np.median([np.median(cv2.cvtColor(orig[y:t, x:r], cv2.COLOR_BGR2GRAY)) for x, y, r, t in bg_boxes_eff.values()])
+        rows = [sy0 + i for i, row in enumerate(strip) if np.median(row) > wall_val + 45]
+        rep["final_qc"]["rear_head"] = {"role": "posterior_180", "visual_review_required": True, "bright_join_rows": rows, "locked_metrics_ok": locked, "stable_alignment": valid_align}
+        if not locked or not valid_align or rows:
+            rep["verdict"] = "WARN_REVIEW"
+
+    if diff_out:
+        d_mag = np.clip(abs_diff.mean(axis=2) * 10.0, 0, 255).astype(np.uint8)
+        d_col = cv2.applyColorMap(d_mag, cv2.COLORMAP_INFERNO)
+        d_col[(abs_diff == 0).all(axis=2)] = 0
+        cv2.imwrite(str(diff_out), d_col)
+
+    # Resolution-scaled 6-tile + optional rear diagnostic board
+    sx, sy = Wa / 2828.0, Ha / 1590.0
+    scrop = lambda x0, y0, x1, y1: out[int(y0*sy):int(y1*sy), int(x0*sx):int(x1*sx)]
+    p1 = cv2.resize(scrop(1250, 120, 2050, 920) if layout in ("5view", REAR_LAYOUT) else scrop(1650, 120, 2450, 920), (600, 600), interpolation=cv2.INTER_AREA)
+    p2 = cv2.resize(scrop(1180, 950, 2140, 1590) if layout in ("5view", REAR_LAYOUT) else scrop(1580, 950, 2540, 1590), (600, 400), interpolation=cv2.INTER_AREA)
+    p4 = cv2.resize(out[int(40*sy):Ha, int(260*sx):min(Wa, bx + int(60*sx))], (520, 1000), interpolation=cv2.INTER_AREA)
+    p3 = cv2.resize(out[int(50*sy):int(1550*sy), cfg["portraits"]["upper"][0]:Wa], (420, 1000), interpolation=cv2.INTER_AREA) if layout in ("5view", REAR_LAYOUT) else cv2.resize(out[int(40*sy):Ha, 0:int(460*sx)], (420, 1000), interpolation=cv2.INTER_AREA)
+    al_vis = cv2.resize(cv2.applyColorMap((alpha_full * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), (600, 338), interpolation=cv2.INTER_AREA)
+    diff_vis = cv2.resize(cv2.applyColorMap(np.clip(abs_diff.mean(axis=2) * 6.0, 0, 255).astype(np.uint8), cv2.COLORMAP_INFERNO), (600, 338), interpolation=cv2.INTER_AREA)
+    board = np.full((1020, 2190, 3), 240, dtype=np.uint8)
+    board[10:610, 10:610] = p1; board[615:1015, 10:610] = p2
+    board[10:1010, 620:1140] = p4; board[10:1010, 1150:1570] = p3
+    board[10:348, 1580:2180] = al_vis; board[365:703, 1580:2180] = diff_vis
+    if layout == REAR_LAYOUT:
+        rx0, ry0, rx1, ry1 = cfg["portraits"]["rear_head"]
+        board[10:1010, 1150:1570] = 240
+        board[10:1010, 1179:1541] = cv2.resize(out[:, rx0:Wa], (362, 1000), interpolation=cv2.INTER_AREA)
+        band = np.full((1020, 1748, 3), 240, np.uint8)
+        for j, img in enumerate((orig[ry0:ry1, rx0:rx1], out[ry0:ry1, rx0:rx1], cv2.applyColorMap((alpha_full[ry0:ry1, rx0:rx1] * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS))):
+            x = 5 + 581 * j
+            band[10:814, x:x + 576] = cv2.resize(img, (576, 804), interpolation=cv2.INTER_AREA)
+            cv2.putText(band, ("PARENT", "RESULT", "APPLIED ALPHA")[j], (x + 8, 849), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (40, 40, 40), 2)
+        rb_h = int(round(128 * sy))
+        band[873:1001, 5:541] = cv2.resize(orig[:rb_h, mid:bx], (536, 128), interpolation=cv2.INTER_AREA)
+        band[873:1001, 586:1122] = cv2.resize(out[:rb_h, mid:bx], (536, 128), interpolation=cv2.INTER_AREA)
+        j0, j1 = max(0, ry0 - int(round(64 * sy))), min(Ha, ry0 + int(round(64 * sy)))
+        band[873:1001, 1167:1743] = cv2.resize(out[j0:j1, rx0:rx1], (576, 128), interpolation=cv2.INTER_AREA)
+        board = np.vstack((board, np.pad(band, ((0, 0), (0, 442), (0, 0)), constant_values=240)))
+        compare = Path(diag_path).with_suffix(".rear.png")
+        if not cv2.imwrite(str(compare), band):
+            raise IOError("Rear diagnostics write failed")
+    cv2.imwrite(str(diag_path), board)
+
+    Path(report_path).write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    return rep

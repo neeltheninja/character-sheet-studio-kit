@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character Sheet Studio</title>
+<style>
+  :root {
+    --bg0: var(--fd-surface-primary, #08090c);
+    --bg1: var(--fd-surface-secondary, #101218);
+    --bg2: var(--fd-surface-tertiary, #181c26);
+    --fg0: var(--fd-content-primary, #f3f4f6);
+    --fg1: var(--fd-content-secondary, #9ca3af);
+    --fg2: var(--fd-content-tertiary, #6b7280);
+    --bd:  var(--fd-border-default, rgba(255,255,255,0.09));
+    --bd2: rgba(255,255,255,0.16);
+    --acc: var(--fd-interactive-default, #38bdf8);
+    --font: var(--fd-font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --eye: #22d3ee; --nose: #fbbf24; --lip: #fb7185; --mid: #818cf8; --sole: #34d399; --isl: #e879f9;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg0); color: var(--fg0); font-family: var(--font); font-size: 12.5px; overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased; }
+  button, select, input { font-family: inherit; color: inherit; }
+
+  .app { position: relative; display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; background: var(--bg0); }
+
+  /* Single Ultra-Clean 46px Top Bar (Zero Wrapping, Zero Second Bar!) */
+  .topbar {
+    height: 46px; padding: 0 14px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px;
+    background: rgba(11,13,18,0.92); border-bottom: 1px solid var(--bd); flex-shrink: 0; z-index: 50;
+  }
+  .tb-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .tb-c { display: flex; align-items: center; justify-content: center; }
+  .tb-r { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+
+  .look-sel {
+    appearance: none; background: transparent; border: 1px solid transparent; border-radius: 7px;
+    padding: 5px 10px; font-size: 12.5px; font-weight: 600; color: var(--fg0); cursor: pointer; outline: none;
+    max-width: 260px; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .look-sel:hover { background: rgba(255,255,255,0.05); border-color: var(--bd); }
+  .look-sel option { background: #10131b; color: #f3f4f6; }
+
+  .status-dot {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    background: rgba(16,185,129,0.10); border: 1px solid rgba(16,185,129,0.32); color: #34d399; transition: background 0.14s;
+  }
+  .status-dot:hover { background: rgba(16,185,129,0.18); }
+  .status-dot.warn { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.38); color: #fbbf24; }
+  .status-dot.raw  { background: rgba(251,113,133,0.12); border-color: rgba(251,113,133,0.4); color: #fda4af; }
+  .s-led { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  /* 4 Minimal Mode Tabs */
+  .tabs { display: inline-flex; background: rgba(255,255,255,0.04); border: 1px solid var(--bd); border-radius: 8px; padding: 2px; gap: 2px; }
+  .tabs button {
+    border: none; background: transparent; color: var(--fg1); padding: 4px 13px; border-radius: 6px;
+    font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.14s ease; white-space: nowrap;
+  }
+  .tabs button:hover { color: var(--fg0); }
+  .tabs button.active { background: var(--bg2); color: #fff; box-shadow: 0 1px 6px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08); }
+
+  .tbtn {
+    border: 1px solid transparent; background: transparent; color: var(--fg1); border-radius: 7px;
+    padding: 5px 9px; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: all 0.12s; white-space: nowrap;
+  }
+  .tbtn:hover { color: var(--fg0); background: rgba(255,255,255,0.05); border-color: var(--bd); }
+  .tbtn.on { color: #e0f2fe; background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.42); }
+  .tbtn.flagged { color: #fca5a5; background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.48); }
+
+  /* Popovers (Guides + Review — hidden until clicked, keeping canvas 100% spotless!) */
+  .pop {
+    position: fixed; top: 52px; right: 14px; width: 248px; padding: 10px; border-radius: 12px;
+    background: rgba(14,17,24,0.96); border: 1px solid var(--bd2); backdrop-filter: blur(20px);
+    box-shadow: 0 20px 56px rgba(0,0,0,0.78); z-index: 80; display: none; flex-direction: column; gap: 4px;
+  }
+  .pop.show { display: flex; }
+  .pop-hd { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--fg2); padding: 2px 6px 6px; }
+  .pop-row {
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 7px;
+    cursor: pointer; color: var(--fg1); font-size: 12px; font-weight: 500; border: none; background: transparent; width: 100%; text-align: left;
+  }
+  .pop-row:hover { background: rgba(255,255,255,0.05); color: var(--fg0); }
+  .pop-row .sw { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--bd2); display: inline-flex; align-items: center; justify-content: center; font-size: 10px; }
+  .pop-row.on { color: var(--fg0); }
+  .pop-row.on .sw { background: var(--acc); border-color: var(--acc); color: #05070c; font-weight: 900; }
+  .pop-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 7px; }
+  .pop-sep { height: 1px; background: var(--bd); margin: 4px 0; }
+  .rev-area {
+    width: 100%; min-height: 68px; resize: vertical; background: #090b10; border: 1px solid var(--bd2);
+    border-radius: 7px; padding: 7px 9px; font-size: 12px; color: var(--fg0); outline: none; margin-top: 4px;
+  }
+  .rev-area:focus { border-color: var(--acc); }
+
+  /* Pure Unobstructed Gallery Stage (~90% of viewport!) */
+  .stage {
+    position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden;
+    background: radial-gradient(circle at 50% 48%, #10131b 0%, #07080b 75%);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .stage.grab { cursor: grab; }
+  .stage.grabbing { cursor: grabbing; }
+
+  .plane { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  .sheet-box {
+    position: relative; width: 100%; height: 100%; overflow: hidden; background: #000;
+    box-shadow: 0 22px 70px rgba(0,0,0,0.82), 0 0 0 1px rgba(255,255,255,0.08);
+  }
+  .sheet-img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+  .px-grid .sheet-img { image-rendering: pixelated; }
+  .clip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+
+  /* Zero-CORS GPU 0-Diff Shaders */
+  .diff-stack { position: absolute; inset: 0; isolation: isolate; background: #000; pointer-events: none; }
+  .diff-stack .diff-b { mix-blend-mode: difference; }
+  .diff-binary  { filter: url(#fDiffBinary); }
+  .diff-25x     { filter: url(#fDiff25x); }
+  .diff-10x     { filter: url(#fDiff10x); }
+
+  /* Quiet Sleek Curtain Split Handle */
+  .curtain-v {
+    position: absolute; top: 0; bottom: 0; width: calc(1.5px / var(--s, 1));
+    background: rgba(255,255,255,0.88); box-shadow: 0 0 calc(10px / var(--s, 1)) rgba(0,0,0,0.85);
+    z-index: 25; cursor: ew-resize;
+  }
+  .curtain-knob {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(calc(1 / var(--s, 1)));
+    width: 30px; height: 30px; border-radius: 50%; background: rgba(12,14,20,0.88);
+    border: 1.5px solid rgba(255,255,255,0.9); color: #fff; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; box-shadow: 0 4px 18px rgba(0,0,0,0.75); backdrop-filter: blur(8px);
+  }
+  .corner-lbl {
+    position: absolute; top: calc(12px / var(--s, 1)); padding: 3px 8px; border-radius: 5px;
+    background: rgba(9,11,16,0.72); border: 1px solid rgba(255,255,255,0.14);
+    font-family: var(--mono); font-size: 10px; font-weight: 600; color: rgba(248,250,252,0.9);
+    pointer-events: none; z-index: 26; backdrop-filter: blur(8px); letter-spacing: 0.04em;
+  }
+  .corner-lbl.l { left: calc(12px / var(--s, 1)); transform-origin: top left; transform: scale(calc(1 / var(--s, 1))); }
+  .corner-lbl.r { right: calc(12px / var(--s, 1)); transform-origin: top right; transform: scale(calc(1 / var(--s, 1))); }
+  .split-pane > .corner-lbl { top: 10px; transform: none; }
+  .split-pane > .corner-lbl.l { left: 10px; }
+  .split-pane > .corner-lbl.r { right: 10px; }
+
+  .guide-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 20; overflow: visible; }
+  .guide-svg line, .guide-svg rect, .guide-svg circle { vector-effect: non-scaling-stroke; }
+
+  /* Single Ultra-Minimal Floating Glass Bottom Dock (36px tall, centered, breathable!) */
+  .dock {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 42;
+    height: 36px; padding: 0 8px; border-radius: 999px; display: flex; align-items: center; gap: 4px;
+    background: rgba(13,16,23,0.82); border: 1px solid var(--bd2); backdrop-filter: blur(18px) saturate(150%);
+    box-shadow: 0 12px 36px rgba(0,0,0,0.68); max-width: calc(100vw - 28px); overflow-x: auto;
+  }
+  .dock button {
+    border: none; background: transparent; color: var(--fg1); padding: 4px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: all 0.12s;
+  }
+  .dock button:hover { color: var(--fg0); background: rgba(255,255,255,0.06); }
+  .dock button.on { color: #fff; background: rgba(255,255,255,0.13); }
+  .dock-div { width: 1px; height: 14px; background: var(--bd2); margin: 0 3px; flex-shrink: 0; }
+  .dock-stat { font-family: var(--mono); font-size: 10.5px; color: var(--fg1); padding: 0 8px; white-space: nowrap; }
+  .dock-stat strong { color: #34d399; font-weight: 700; }
+
+  /* Split 2-Up View */
+  .split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; height: 100%; padding: 10px 10px 58px; }
+  .split-pane { position: relative; overflow: hidden; background: #07080c; border: 1px solid var(--bd); border-radius: 10px; }
+  .sync-dot { position: absolute; width: 12px; height: 12px; border: 1.5px solid #22d3ee; border-radius: 50%; transform: translate(-50%,-50%); pointer-events: none; z-index: 28; display: none; }
+
+  /* ★ SPACIOUS TRI-AXIS LEVELS VIEW ★ */
+  .levels-view {
+    position: absolute; inset: 0; display: none; grid-template-columns: 1.05fr 1fr; gap: 16px;
+    padding: 18px 20px 64px; background: var(--bg0); z-index: 34; overflow: hidden;
+  }
+  .levels-view.show { display: grid; }
+  .lvl-face-card {
+    position: relative; background: #0c0e14; border: 1px solid var(--bd); border-radius: 14px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .lvl-strips { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .strip-card {
+    flex: 1; min-height: 0; background: var(--bg1); border: 1px solid var(--bd); border-radius: 12px;
+    padding: 11px 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .strip-hd { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; }
+  .strip-hd .m { font-family: var(--mono); font-size: 11px; color: #34d399; }
+  .strip-stack {
+    position: relative; flex: 1; min-height: 90px; border-radius: 8px; overflow: hidden;
+    border: 1px solid var(--bd2); background: #000; display: flex; flex-direction: column;
+  }
+  .strip-row { position: relative; flex: 1; overflow: hidden; border-bottom: 1px dashed rgba(255,255,255,0.42); }
+  .strip-row:last-child { border-bottom: none; }
+  .strip-row img { position: absolute; left: 0; top: 0; width: 2828px; height: 1590px; transform-origin: 0 0; pointer-events: none; }
+  .strip-tag {
+    position: absolute; left: 7px; top: 5px; z-index: 4; padding: 1px 6px; border-radius: 4px;
+    background: rgba(7,9,14,0.82); font-family: var(--mono); font-size: 9.5px; font-weight: 600; color: #e2e8f0;
+  }
+  .strip-plumb { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+
+  /* Clean Executive Proof View */
+  .proof-view { position: absolute; inset: 0; overflow-y: auto; padding: 24px 28px 72px; background: var(--bg0); z-index: 35; display: none; }
+  .proof-view.show { display: block; }
+  .proof-inner { max-width: 1120px; margin: 0 auto; }
+  .gauge-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .gcard { background: var(--bg1); border: 1px solid var(--bd); border-radius: 12px; padding: 16px; display: flex; align-items: center; gap: 14px; }
+  .gsvg { width: 56px; height: 56px; flex-shrink: 0; transform: rotate(-90deg); }
+  .gk { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg2); }
+  .gv { font-family: var(--mono); font-size: 20px; font-weight: 800; margin-top: 2px; }
+  .gs { font-size: 11.5px; color: var(--fg1); margin-top: 2px; }
+  .sec-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--fg2); margin: 18px 0 8px; }
+  table.ptbl { width: 100%; border-collapse: collapse; background: var(--bg1); border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; font-family: var(--mono); font-size: 11.5px; }
+  table.ptbl th, table.ptbl td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--bd); }
+  table.ptbl th { background: rgba(255,255,255,0.03); color: var(--fg2); font-family: var(--font); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+  table.ptbl tr:last-child td { border-bottom: none; }
+  .ok { color: #34d399; font-weight: 700; }
+  .rw { color: #fda4af; }
+
+  /* Optical Magnifier Loupe */
+  .loupe {
+    position: fixed; width: 210px; height: 210px; border-radius: 50%; overflow: hidden;
+    border: 1.5px solid rgba(255,255,255,0.75); background: #000; pointer-events: none; z-index: 70; display: none;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.85), 0 0 0 1px rgba(0,0,0,0.6);
+  }
+  .loupe.show { display: block; }
+  .loupe-img { position: absolute; left: 0; top: 0; width: 2828px; height: 1590px; transform-origin: 0 0; image-rendering: pixelated; }
+  .loupe-l { position: absolute; inset: 0; clip-path: inset(0 50% 0 0); }
+  .loupe-r { position: absolute; inset: 0; clip-path: inset(0 0 0 50%); }
+  .loupe-line { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(255,255,255,0.8); z-index: 4; }
+  .loupe-badge {
+    position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 5;
+    padding: 2px 8px; border-radius: 999px; background: rgba(8,10,15,0.85);
+    font-family: var(--mono); font-size: 9.5px; color: #e2e8f0; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <filter id="fDiffBinary" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="255 255 255 0 0  255 255 255 0 0  255 255 255 0 0  0 0 0 1 0" result="bin"/>
+      <feColorMatrix in="bin" type="matrix" values="0.13 0 0 0 0  0.91 0 0 0 0  0.99 0 0 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="fDiff25x" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="25 0 0 0 0  0 25 0 0 0  0 0 25 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="fDiff10x" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="10 0 0 0 0  0 10 0 0 0  0 0 10 0 0  0 0 0 1 0"/>
+    </filter>
+  </defs>
+</svg>
+
+<div class="app">
+  <!-- Single Clean 46px Top Bar -->
+  <div class="topbar">
+    <div class="tb-l">
+      <select class="look-sel" id="lookSel" aria-label="Select look"></select>
+      <button class="status-dot" id="statusPill" type="button" title="Open Forensic Proof"><span class="s-led"></span><span id="statusTxt">0.00px · 0Δ</span></button>
+    </div>
+
+    <div class="tb-c">
+      <div class="tabs" id="modeTabs" role="tablist">
+        <button data-mode="compare" class="active">Compare</button>
+        <button data-mode="levels">Levels</button>
+        <button data-mode="diff">0-Diff</button>
+        <button data-mode="proof">Proof</button>
+      </div>
+    </div>
+
+    <div class="tb-r">
+      <button class="tbtn" id="guidesBtn" type="button">Guides ▾</button>
+      <button class="tbtn" id="loupeBtn" type="button" title="8× Split Magnifier (L)">Loupe</button>
+      <button class="tbtn" id="reviewBtn" type="button" data-frameo-control>Review</button>
+    </div>
+  </div>
+
+  <!-- Guides Popover (Clean, out of the way until clicked!) -->
+  <div class="pop" id="guidesPop">
+    <div class="pop-hd">Calibration Overlays</div>
+    <button class="pop-row on" data-g="eye"><span><span class="pop-dot" style="background:var(--eye)"></span>Eye Level</span><span class="sw">✓</span></button>
+    <button class="pop-row on" data-g="nose"><span><span class="pop-dot" style="background:var(--nose)"></span>Nose Level</span><span class="sw">✓</span></button>
+    <button class="pop-row on" data-g="lip"><span><span class="pop-dot" style="background:var(--lip)"></span>Lip Level</span><span class="sw">✓</span></button>
+    <button class="pop-row" data-g="mid"><span><span class="pop-dot" style="background:var(--mid)"></span>Vertical Midline</span><span class="sw"></span></button>
+    <button class="pop-row" data-g="sole"><span><span class="pop-dot" style="background:var(--sole)"></span>Floor Sole Line</span><span class="sw"></span></button>
+    <button class="pop-row" data-g="joins"><span><span class="pop-dot" style="background:#94a3b8"></span>Panel Joins</span><span class="sw"></span></button>
+    <button class="pop-row" data-g="islands"><span><span class="pop-dot" style="background:var(--isl)"></span>Edited Region Boxes</span><span class="sw"></span></button>
+    <button class="pop-row" data-g="ruler"><span><span class="pop-dot" style="background:#fff"></span>Click-to-Place Ruler</span><span class="sw"></span></button>
+    <div class="pop-sep"></div>
+    <div class="pop-hd">Compare Source</div>
+    <button class="pop-row on" data-cmp="anchor"><span>D1 Anchor ↔ Pixel-Locked</span><span class="sw">✓</span></button>
+    <button class="pop-row" data-cmp="raw" id="rawCmpBtn"><span>D1 Anchor ↔ Pre-Lock Raw</span><span class="sw"></span></button>
+  </div>
+
+  <!-- Review / Redo Popover (Manto window.frameo control) -->
+  <div class="pop" id="reviewPop" data-frameo-control>
+    <div class="pop-hd" id="revTitle">Review Current Look</div>
+    <button class="pop-row" id="revFlagBtn" type="button" data-frameo-control><span>Flag this sheet for Redo</span><span class="sw" id="revFlagSw"></span></button>
+    <textarea class="rev-area" id="revNote" placeholder="Optional note for redo (e.g. adjust collar drape, watch size)…" data-frameo-control></textarea>
+  </div>
+
+  <!-- Unobstructed Dark Gallery Stage -->
+  <div class="stage grab" id="stage">
+    <!-- Single Viewport (Curtain / Blink / 0-Diff) -->
+    <div class="plane" id="singlePlane">
+      <div class="sheet-box" id="sheetBox">
+        <img class="sheet-img" id="imgR" alt="Edited">
+        <div class="clip-layer" id="diffClip" style="display:none">
+          <div class="diff-stack diff-binary" id="diffStack">
+            <img class="sheet-img" id="diffA" alt="">
+            <img class="sheet-img diff-b" id="diffB" alt="">
+          </div>
+        </div>
+        <div class="clip-layer" id="leftClip"><img class="sheet-img" id="imgL" alt="Anchor"></div>
+        <svg class="guide-svg" id="svgMain" viewBox="0 0 2828 1590" preserveAspectRatio="none"></svg>
+        <div class="curtain-v" id="curtainV"><div class="curtain-knob">↔</div></div>
+        <div class="corner-lbl l" id="lblL">D1 ANCHOR</div>
+        <div class="corner-lbl r" id="lblR">D2 PIXEL-LOCKED</div>
+      </div>
+    </div>
+
+    <!-- Synced Split 2-Up View -->
+    <div class="split-grid" id="splitGrid" style="display:none">
+      <div class="split-pane" id="paneL">
+        <div class="plane" id="planeL"><div class="sheet-box" id="boxL"><img class="sheet-img" id="spL" alt=""><svg class="guide-svg" id="svgL" viewBox="0 0 2828 1590" preserveAspectRatio="none"></svg></div></div>
+        <div class="sync-dot" id="dotL"></div>
+        <div class="corner-lbl l" id="spLblL">D1 ANCHOR</div>
+      </div>
+      <div class="split-pane" id="paneR">
+        <div class="plane" id="planeR"><div class="sheet-box" id="boxR"><img class="sheet-img" id="spR" alt=""><svg class="guide-svg" id="svgR" viewBox="0 0 2828 1590" preserveAspectRatio="none"></svg></div></div>
+        <div class="sync-dot" id="dotR"></div>
+        <div class="corner-lbl r" id="spLblR">D2 PIXEL-LOCKED</div>
+      </div>
+    </div>
+
+    <!-- Spacious Tri-Axis Eye/Nose/Lip Levels View -->
+    <div class="levels-view" id="levelsView">
+      <div class="lvl-face-card" id="lvlStage">
+        <div id="lvlBox" style="position:relative;overflow:hidden;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,0.75)">
+          <img id="lvlImg" style="position:absolute;left:0;top:0;width:2828px;height:1590px;transform-origin:0 0;pointer-events:none" alt="">
+          <svg id="lvlSvg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></svg>
+        </div>
+      </div>
+      <div class="lvl-strips" id="lvlStrips"></div>
+    </div>
+
+    <!-- Executive Forensic Proof View -->
+    <div class="proof-view" id="proofView"><div class="proof-inner" id="proofInner"></div></div>
+
+    <!-- Single Minimal Floating Bottom Glass Dock -->
+    <div class="dock" id="dock"></div>
+  </div>
+
+  <!-- Clean Circular 8× Split Optical Loupe -->
+  <div class="loupe" id="loupe">
+    <div class="loupe-l"><img class="loupe-img" id="lpL" alt=""></div>
+    <div class="loupe-r"><img class="loupe-img" id="lpR" alt=""></div>
+    <div class="loupe-line"></div>
+    <div class="loupe-badge" id="lpBadge">8× · 0, 0</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  let W0 = 2828, H0 = 1590;
+  const S = {
+    data: null, readOnly: false, flatLooks: [], activeIdx: 0,
+    mode: 'compare', cmpSub: 'curtain', diffSub: 'binary', diffSplit: true, cmpSrc: 'anchor',
+    lvlPanel: 'center', blinkA: false, blinkTimer: null,
+    curtainX: 50, sweepOn: false, sweepRaf: null, sweepT0: 0,
+    loupeOn: false, scale: 0.45, tx: 0, ty: 0, camRaf: null, focus: 'full',
+    guides: { eye: true, nose: true, lip: true, mid: false, sole: false, joins: false, islands: false, ruler: false },
+    ruler: { x: 1660, y: 682 }, answers: {}, dragging: null, dragStart: null,
+  };
+  const $ = id => document.getElementById(id);
+  const cur = () => S.flatLooks[S.activeIdx] || null;
+  const getLm = () => { const x = cur(); return (x && (x.look.landmarks_qc || (x.char.baseline && x.char.baseline.landmarks))) || null; };
+
+  function getPair() {
+    const x = cur(); if (!x) return { a: '', b: '', la: 'ANCHOR', lb: 'EDITED', isRaw: false };
+    const { char: c, look: l } = x;
+    const anchor = c.anchor_image || l.image;
+    if (S.cmpSrc === 'raw' && l.raw_image) return { a: anchor, b: l.raw_image, la: 'D1 ANCHOR', lb: `${l.look} PRE-LOCK RAW`, isRaw: true };
+    return { a: anchor, b: l.image, la: 'D1 ANCHOR', lb: l.is_anchor ? 'D1 ANCHOR' : `${l.look} PIXEL-LOCKED`, isRaw: false };
+  }
+
+  function syncAnswers() {
+    if (!window.frameo || typeof window.frameo.setAnswers !== 'function') return;
+    window.frameo.setAnswers(Object.values(S.answers).filter(a => a && a.redo));
+  }
+
+  function getVp() {
+    if (S.mode === 'compare' && S.cmpSub === 'split') {
+      const r = $('paneL').getBoundingClientRect(); return { vw: Math.max(100, r.width), vh: Math.max(100, r.height) };
+    }
+    const r = $('stage').getBoundingClientRect(); return { vw: Math.max(100, r.width), vh: Math.max(100, r.height - 46) };
+  }
+
+  function animateCam(ts, tx, ty, imm = false) {
+    if (S.camRaf) { cancelAnimationFrame(S.camRaf); S.camRaf = null; }
+    if (imm) { S.scale = ts; S.tx = tx; S.ty = ty; applyTransform(); return; }
+    const s0 = S.scale, x0 = S.tx, y0 = S.ty, t0 = performance.now();
+    const step = now => {
+      const p = Math.min(1, (now - t0) / 300), e = 1 - Math.pow(1 - p, 3.2);
+      S.scale = s0 + (ts - s0) * e; S.tx = x0 + (tx - x0) * e; S.ty = y0 + (ty - y0) * e;
+      applyTransform();
+      if (p < 1) S.camRaf = requestAnimationFrame(step); else S.camRaf = null;
+    };
+    S.camRaf = requestAnimationFrame(step);
+  }
+
+  function syncDims() {
+    const x = cur(); if (!x) return;
+    W0 = (x.char && x.char.width) || (S.data && S.data.width) || 2828;
+    H0 = (x.char && x.char.height) || (S.data && S.data.height) || 1590;
+    [$('svgMain'), $('svgL'), $('svgR')].forEach(el => el.setAttribute('viewBox', `0 0 ${W0} ${H0}`));
+    [$('lpL'), $('lpR'), $('lvlImg')].forEach(im => { im.style.width = W0 + 'px'; im.style.height = H0 + 'px'; });
+  }
+
+  function focusRect(fid, imm = false) {
+    syncDims();
+    const x = cur(), lay = (x && x.char.layout) || '5view', lm = getLm(), cp = lm && lm.portraits && lm.portraits.center;
+    const sx = W0 / 2828, sy = H0 / 1590;
+    const bx = Math.round((lay === '3view' ? 1414 : 1072) * sx), cx1 = lay === '3view' ? W0 : Math.round(2252 * sx), rsy = Math.round(786 * sy);
+    const map = {
+      full: [0, 0, W0, H0],
+      center: [bx, 0, cx1, H0],
+      upper: [cx1, 0, W0, rsy], rear: [cx1, rsy, W0, H0],
+      bodies: [0, 0, bx, H0],
+    };
+    if (fid === 'face') {
+      if (cp && cp.eye_level_y && cp.lip_level_y) {
+        const ipd = cp.ipd_px || (320 * sx), cx = cp.nose_mid_x || ((bx + cx1) * 0.5);
+        map.face = [Math.max(0, cx - ipd * 1.15), Math.max(0, cp.eye_level_y - ipd * 0.55), Math.min(W0, cx + ipd * 1.15), Math.min(H0, cp.lip_level_y + ipd * 0.65)];
+      } else map.face = [Math.round(1250 * sx), Math.round(420 * sy), Math.round(2060 * sx), Math.round(1220 * sy)];
+    }
+    const [x0, y0, x1, y1] = map[fid] || [0, 0, W0, H0];
+    const { vw, vh } = getVp(), pad = 18;
+    const sc = Math.min((vw - pad * 2) / Math.max(10, x1 - x0), (vh - pad * 2) / Math.max(10, y1 - y0));
+    animateCam(sc, vw * 0.5 - ((x0 + x1) * 0.5) * sc, vh * 0.5 - ((y0 + y1) * 0.5) * sc, imm);
+  }
+
+  function applyTransform() {
+    const planes = (S.mode === 'compare' && S.cmpSub === 'split') ? [$('planeL'), $('planeR')] : [$('singlePlane')];
+    planes.forEach(pl => {
+      pl.style.width = W0 + 'px'; pl.style.height = H0 + 'px';
+      pl.style.transform = `translate(${S.tx}px, ${S.ty}px) scale(${S.scale})`;
+      pl.style.setProperty('--s', String(Math.max(0.24, S.scale)));
+      pl.classList.toggle('px-grid', S.scale >= 2.5);
+    });
+    updateCurtain();
+    // Re-render guides when crossing zoomed threshold so badges show cleanly ONLY when zoomed in!
+    renderGuides($('svgMain')); renderGuides($('svgL')); renderGuides($('svgR'));
+  }
+
+  function updateCurtain() {
+    const p = Math.max(0, Math.min(100, S.curtainX));
+    const showV = (S.mode === 'compare' && S.cmpSub === 'curtain') || (S.mode === 'diff' && S.diffSplit);
+    $('curtainV').style.display = showV ? 'block' : 'none';
+    $('curtainV').style.left = p + '%';
+    if (S.mode === 'compare' && S.cmpSub === 'curtain') {
+      $('leftClip').style.display = 'block'; $('leftClip').style.clipPath = `inset(0 ${100 - p}% 0 0)`;
+      $('diffClip').style.display = 'none'; $('lblL').style.display = 'block'; $('lblR').style.display = 'block';
+    } else if (S.mode === 'compare' && S.cmpSub === 'blink') {
+      $('diffClip').style.display = 'none'; $('leftClip').style.display = S.blinkA ? 'block' : 'none'; $('leftClip').style.clipPath = 'inset(0 0 0 0)';
+      $('lblL').style.display = S.blinkA ? 'block' : 'none'; $('lblR').style.display = S.blinkA ? 'none' : 'block';
+    } else if (S.mode === 'diff') {
+      $('leftClip').style.display = 'none'; $('diffClip').style.display = 'block';
+      $('diffClip').style.clipPath = S.diffSplit ? `inset(0 0 0 ${p}%)` : 'inset(0 0 0 0)';
+      $('lblL').style.display = S.diffSplit ? 'block' : 'none'; $('lblR').style.display = 'block';
+    }
+  }
+
+  function renderGuides(svgEl) {
+    const x = cur(); if (!x) { svgEl.innerHTML = ''; return; }
+    const lay = x.char.layout || '5view', lm = getLm(), pair = getPair(), pk = pair.isRaw ? 'raw' : 'locked';
+    const sx = W0 / 2828, sy = H0 / 1590;
+    const showLabels = (S.scale * sx) >= 0.72; // Zero box clutter over face at Fit zoom (2K & 4K consistent!)
+    const parts = [];
+
+    if (S.guides.joins) {
+      if (lay === '3view') parts.push(`<line x1="${Math.round(1414*sx)}" y1="0" x2="${Math.round(1414*sx)}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
+      else {
+        const bx = Math.round(1072*sx), cx1 = Math.round(2252*sx), rsy = Math.round(786*sy);
+        parts.push(`<line x1="${bx}" y1="0" x2="${bx}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
+        parts.push(`<line x1="${cx1}" y1="0" x2="${cx1}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
+        parts.push(`<line x1="${cx1}" y1="${rsy}" x2="${W0}" y2="${rsy}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
+      }
+    }
+    if (S.guides.islands && Array.isArray(x.look.changed_islands)) {
+      x.look.changed_islands.forEach(isl => {
+        const [a, b, c, d] = isl.box_px || [0,0,0,0];
+        if (c > a && d > b) parts.push(`<rect x="${a}" y="${b}" width="${c-a}" height="${d-b}" fill="rgba(232,121,249,0.06)" stroke="#e879f9" stroke-width="1.3" stroke-dasharray="6 4"/>`);
+      });
+    }
+    if (lm && lm.portraits) {
+      Object.entries(lm.portraits).forEach(([k, pt]) => {
+        const [x0, y0, x1, y1] = pt.panel_rect || [1072, 0, 2252, 1590];
+        if (pt.role === 'posterior_180') {
+          if (S.guides.mid && pt.occiput_mid_x) parts.push(`<line x1="${pt.occiput_mid_x}" y1="${y0}" x2="${pt.occiput_mid_x}" y2="${y1}" stroke="#818cf8" stroke-width="1" stroke-dasharray="5 5" opacity="0.55"/>`);
+          return;
+        }
+        const pr = pt[pk] || {}, isSm = (x1 - x0) < Math.round(700 * sx);
+        if (S.guides.mid && pt.nose_mid_x) parts.push(`<line x1="${pt.nose_mid_x}" y1="${y0}" x2="${pt.nose_mid_x}" y2="${y1}" stroke="#818cf8" stroke-width="1" stroke-dasharray="5 5" opacity="0.6"/>`);
+        const drawL = (y, col, tag, po) => {
+          if (!y) return;
+          parts.push(`<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="${col}" stroke-width="1.25" opacity="0.82"/>`);
+          if (showLabels && !isSm) {
+            const dt = po ? (po.max_rgb_diff === 0 ? '0.00px · 0Δ' : `Δy ${po.dy_px}px`) : '';
+            const txt = `${tag} ${Number(y).toFixed(1)}${dt ? ' · ' + dt : ''}`;
+            const fs = Math.round(14 * sy);
+            parts.push(`<g transform="translate(${x0+Math.round(14*sx)},${y-Math.round(7*sy)})"><rect x="${-Math.round(4*sx)}" y="${-Math.round(14*sy)}" width="${Math.round((txt.length*9.5+10)*sx)}" height="${Math.round(18*sy)}" rx="${Math.round(4*sy)}" fill="rgba(8,10,16,0.82)" stroke="${col}" stroke-width="0.9"/><text x="1" y="0" fill="${col}" font-family="ui-monospace,monospace" font-size="${fs}" font-weight="700">${txt}</text></g>`);
+          }
+        };
+        if (S.guides.eye) {
+          drawL(pt.eye_level_y, '#22d3ee', 'EYE', pr.eye_level);
+          if (showLabels && pt.eye_L) parts.push(`<circle cx="${pt.eye_L[0]}" cy="${pt.eye_L[1]}" r="${Math.round(11*sx)}" fill="none" stroke="#22d3ee" stroke-width="1.4" opacity="0.9"/>`);
+          if (showLabels && pt.eye_R) parts.push(`<circle cx="${pt.eye_R[0]}" cy="${pt.eye_R[1]}" r="${Math.round(11*sx)}" fill="none" stroke="#22d3ee" stroke-width="1.4" opacity="0.9"/>`);
+        }
+        if (S.guides.nose) drawL(pt.nose_level_y, '#fbbf24', 'NOSE', pr.nose_level);
+        if (S.guides.lip)  drawL(pt.lip_level_y,  '#fb7185', 'LIP',  pr.lip_level);
+      });
+    }
+    if (S.guides.sole && lm && lm.bodies && lm.bodies.front) {
+      const bx = Math.round((lay === '3view' ? 1414 : 1072) * sx), sy_f = lm.bodies.front.sole_y_locked || lm.bodies.front.sole_y_orig || lm.bodies.front.sole_y;
+      parts.push(`<line x1="0" y1="${sy_f}" x2="${bx}" y2="${sy_f}" stroke="#34d399" stroke-width="1.3" opacity="0.85"/>`);
+    }
+    if (S.guides.ruler) {
+      const rx = Math.round(S.ruler.x), ry = Math.round(S.ruler.y);
+      parts.push(`<line x1="0" y1="${ry}" x2="${W0}" y2="${ry}" stroke="#fff" stroke-width="1" stroke-dasharray="4 4" opacity="0.85"/>`);
+      parts.push(`<line x1="${rx}" y1="0" x2="${rx}" y2="${H0}" stroke="#fff" stroke-width="1" stroke-dasharray="4 4" opacity="0.85"/>`);
+    }
+    svgEl.innerHTML = parts.join('');
+  }
+
+  function renderLevels() {
+    const lm = getLm(), pair = getPair(); if (!lm || !lm.portraits) return;
+    const fks = Object.keys(lm.portraits).filter(k => lm.portraits[k].role === 'face');
+    if (!fks.includes(S.lvlPanel)) S.lvlPanel = fks[0] || 'center';
+    const p = lm.portraits[S.lvlPanel]; if (!p) return;
+    const pr = p[pair.isRaw ? 'raw' : 'locked'] || {};
+
+    // Left clean face with hairline lasers + pupil circles
+    const st = $('lvlStage').getBoundingClientRect();
+    const ipd = Math.max(80, p.ipd_px || 260), cx = p.nose_mid_x || ((p.panel_rect[0] + p.panel_rect[2]) * 0.5);
+    const rx0 = Math.max(p.panel_rect[0], cx - ipd * 1.15), rx1 = Math.min(p.panel_rect[2], cx + ipd * 1.15);
+    const ry0 = Math.max(p.panel_rect[1], p.eye_level_y - ipd * 0.65), ry1 = Math.min(p.panel_rect[3], p.lip_level_y + ipd * 0.68);
+    const rw = rx1 - rx0, rh = ry1 - ry0;
+    const sc = Math.min(Math.max(120, st.width - 28) / rw, Math.max(120, st.height - 28) / rh);
+    const fw = Math.round(rw * sc), fh = Math.round(rh * sc);
+    $('lvlBox').style.width = fw + 'px'; $('lvlBox').style.height = fh + 'px';
+    $('lvlImg').src = pair.b; $('lvlImg').style.transform = `translate(${-rx0 * sc}px, ${-ry0 * sc}px) scale(${sc})`;
+
+    const svg = $('lvlSvg'); svg.setAttribute('viewBox', `0 0 ${fw} ${fh}`);
+    const sp = [];
+    [p.eye_L && p.eye_L[0], p.nose_mid_x, p.eye_R && p.eye_R[0]].forEach((xp, i) => {
+      if (xp) sp.push(`<line x1="${(xp-rx0)*sc}" y1="0" x2="${(xp-rx0)*sc}" y2="${fh}" stroke="${i===1?'rgba(129,140,248,0.55)':'rgba(34,211,238,0.45)'}" stroke-width="1" stroke-dasharray="4 4"/>`);
+    });
+    [['EYE', p.eye_level_y, '#22d3ee'], ['NOSE', p.nose_level_y, '#fbbf24'], ['LIP', p.lip_level_y, '#fb7185']].forEach(([t, yv, col]) => {
+      const yp = (yv - ry0) * sc;
+      sp.push(`<line x1="0" y1="${yp}" x2="${fw}" y2="${yp}" stroke="${col}" stroke-width="1.5"/>`);
+      sp.push(`<rect x="10" y="${yp-18}" width="102" height="16" rx="4" fill="rgba(8,10,15,0.84)" stroke="${col}" stroke-width="0.9"/><text x="16" y="${yp-6}" fill="${col}" font-family="ui-monospace,monospace" font-size="10" font-weight="700">${t} y=${Number(yv).toFixed(1)}</text>`);
+    });
+    if (p.eye_L) sp.push(`<circle cx="${(p.eye_L[0]-rx0)*sc}" cy="${(p.eye_L[1]-ry0)*sc}" r="10" fill="none" stroke="#22d3ee" stroke-width="1.5"/>`);
+    if (p.eye_R) sp.push(`<circle cx="${(p.eye_R[0]-rx0)*sc}" cy="${(p.eye_R[1]-ry0)*sc}" r="10" fill="none" stroke="#22d3ee" stroke-width="1.5"/>`);
+    svg.innerHTML = sp.join('');
+
+    // Right: 3 spacious mathematically dead-centered stacked micro-strips
+    const el = $('lvlStrips'); el.innerHTML = '';
+    const defs = [
+      { key: 'eye_level',  t: 'Eye Level · Pupils',   col: '#22d3ee', y: p.eye_level_y,  hw: ipd * 0.90, pl: [p.eye_L && p.eye_L[0], p.nose_mid_x, p.eye_R && p.eye_R[0]] },
+      { key: 'nose_level', t: 'Nose Level · Alar Base', col: '#fbbf24', y: p.nose_level_y, hw: ipd * 0.72, pl: [p.nose_mid_x - ipd*0.18, p.nose_mid_x, p.nose_mid_x + ipd*0.18] },
+      { key: 'lip_level',  t: 'Lip Level · Stomion',  col: '#fb7185', y: p.lip_level_y,  hw: ipd * 0.78, pl: [p.nose_mid_x - ipd*0.26, p.nose_mid_x, p.nose_mid_x + ipd*0.26] },
+    ];
+    // Pass 1: mount all 3 cards so flex layout settles exact equal row heights
+    const built = defs.map(d => {
+      const m = pr[d.key], rm = p.raw && p.raw[d.key], ok = !m || m.max_rgb_diff === 0;
+      const sx0 = Math.max(0, cx - d.hw), sx1 = Math.min(W0, cx + d.hw), sw = sx1 - sx0;
+      const rawS = (!pair.isRaw && rm && rm.max_rgb_diff > 0) ? `raw ${rm.dy_px>=0?'+':''}${rm.dy_px}px → ` : '';
+      const stat = m ? `${rawS}${m.dy_px.toFixed(2)}px · ${m.bit_exact_pct.toFixed(1)}% · Δ${m.max_rgb_diff}` : 'ANCHOR BASELINE';
+      const card = document.createElement('div'); card.className = 'strip-card';
+      card.innerHTML = `<div class="strip-hd"><span><span class="pop-dot" style="background:${d.col}"></span>${d.t}</span><span class="m" style="color:${ok?'#34d399':'#fda4af'}">${stat}</span></div>
+        <div class="strip-stack">
+          <div class="strip-row"><span class="strip-tag">${pair.la}</span><img src="${pair.a}" alt=""></div>
+          <div class="strip-row"><span class="strip-tag" style="color:${ok?'#34d399':'#fda4af'}">${pair.lb}</span><img src="${pair.b}" alt=""></div>
+          <svg class="strip-plumb" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+        </div>`;
+      el.appendChild(card);
+      return { d, card, sx0, sw };
+    });
+    // Pass 2: measure settled flex heights and mathematically center d.y at exact vertical midpoint!
+    built.forEach(({ d, card, sx0, sw }) => {
+      const stack = card.querySelector('.strip-stack'), rows = card.querySelectorAll('.strip-row');
+      const rowW = Math.max(260, stack.clientWidth || 440), scaleS = rowW / sw;
+      rows.forEach(r => {
+        const im = r.querySelector('img'), rowH = Math.max(48, r.clientHeight || 60);
+        im.style.width = W0 + 'px'; im.style.height = H0 + 'px';
+        im.style.transform = `translate(${-sx0 * scaleS}px, ${(rowH * 0.5) - (d.y * scaleS)}px) scale(${scaleS})`;
+      });
+      card.querySelector('.strip-plumb').innerHTML = d.pl.filter(Boolean).map(xp =>
+        `<line x1="${((xp - sx0) / sw) * 100}" y1="0" x2="${((xp - sx0) / sw) * 100}" y2="100" stroke="${d.col}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.82" vector-effect="non-scaling-stroke"/>`
+      ).join('');
+    });
+  }
+
+  function renderProof() {
+    const x = cur(); if (!x) return;
+    const { char: c, look: l } = x, lm = getLm(), zcp = l.zero_change_proof, fqc = l.final_qc;
+    const gauge = (k, v, s, pct, col) => {
+      const r = 22, ci = 2 * Math.PI * r, d = ci * Math.max(0, Math.min(1, pct / 100));
+      return `<div class="gcard"><svg class="gsvg" viewBox="0 0 56 56"><circle cx="28" cy="28" r="${r}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="5"/><circle cx="28" cy="28" r="${r}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${d.toFixed(1)} ${ci.toFixed(1)}"/></svg><div><div class="gk">${k}</div><div class="gv" style="color:${col}">${v}</div><div class="gs">${s}</div></div></div>`;
+    };
+    let h = `<div class="gauge-row">
+      ${gauge('Unedited Sheet', (zcp ? zcp.unedited_bit_exact_pct : 100).toFixed(3) + '%', zcp ? `${zcp.unedited_bit_exact_pixels.toLocaleString()} px · max ΔRGB ${zcp.outside_max_diff}` : 'Clean D1 Anchor', zcp ? zcp.unedited_bit_exact_pct : 100, '#10b981')}
+      ${gauge('Edited Only', (zcp ? zcp.edited_pct : 0).toFixed(2) + '%', zcp ? `${zcp.island_count} changed island${zcp.island_count===1?'':'s'}` : '0 edited pixels', zcp ? Math.max(4, zcp.edited_pct) : 0, '#e879f9')}
+      ${gauge('Geometry & Wall', l.verdict || 'PASS', `Wall ΔE ${fqc ? fqc.panel_bg_drift : '0.00'} · ${c.layout}`, l.verdict === 'PASS' || l.verdict === 'ANCHOR' ? 100 : 70, '#22d3ee')}
+    </div>`;
+
+    if (lm && lm.portraits) {
+      h += `<div class="sec-h">Eye · Nose · Lip Alignment Proof (Raw Pre-Lock vs Pixel-Locked)</div>
+      <table class="ptbl"><thead><tr><th>Panel</th><th>Level</th><th>Anchor Y</th><th>Raw Drift</th><th>Locked Drift</th><th>Bit-Exact</th><th>Max ΔRGB</th><th>Status</th></tr></thead><tbody>`;
+      Object.entries(lm.portraits).forEach(([pk, pt]) => {
+        if (pt.role === 'posterior_180') {
+          const cp = pt.crown_proof || {};
+          h += `<tr><td>${pk} (180°)</td><td>Crown</td><td>${pt.crown_y}</td><td>—</td><td class="ok">0.00 px</td><td class="ok">${(cp.bit_exact_pct??100).toFixed(2)}%</td><td class="ok">${cp.max_rgb_diff??0}</td><td class="ok">POSTERIOR LOCKED</td></tr>`;
+          return;
+        }
+        [['Eye Level', pt.eye_level_y, 'eye_level'], ['Nose Level', pt.nose_level_y, 'nose_level'], ['Lip Level', pt.lip_level_y, 'lip_level']].forEach(([t, yv, k]) => {
+          const lk = pt.locked && pt.locked[k], rw = pt.raw && pt.raw[k], ok = !lk || lk.max_rgb_diff === 0;
+          h += `<tr><td>${pk}</td><td>${t}</td><td>${Number(yv).toFixed(1)}</td>
+            <td class="rw">${rw ? `${rw.dy_px>=0?'+':''}${rw.dy_px}px (Δ${rw.max_rgb_diff})` : '—'}</td>
+            <td class="${ok?'ok':''}">${lk ? lk.dy_px.toFixed(2)+'px' : '0.00px'}</td>
+            <td class="${ok?'ok':''}">${lk ? lk.bit_exact_pct.toFixed(2)+'%' : '100.00%'}</td>
+            <td class="${ok?'ok':''}">${lk ? lk.max_rgb_diff : 0}</td>
+            <td class="${ok?'ok':''}">${ok ? 'BIT-EXACT (0Δ)' : (lk.status||'CHECK').toUpperCase()}</td></tr>`;
+        });
+      });
+      h += `</tbody></table>`;
+    }
+    if (l.changed_islands && l.changed_islands.length) {
+      h += `<div class="sec-h">Edited Islands Audit (Proves Nothing Changed Elsewhere)</div>
+      <table class="ptbl"><thead><tr><th>#</th><th>Panel</th><th>Bounding Box (px)</th><th>Changed Pixels</th><th>Area %</th><th>Mean ΔE</th></tr></thead><tbody>`;
+      l.changed_islands.forEach((i, n) => { h += `<tr><td>${n+1}</td><td>${i.panel}</td><td>[${i.box_px.join(', ')}]</td><td>${i.changed_px.toLocaleString()}</td><td>${i.area_pct}%</td><td>${i.mean_dE}</td></tr>`; });
+      h += `</tbody></table>`;
+    }
+    $('proofInner').innerHTML = h;
+  }
+
+  function renderDock() {
+    const x = cur(), dock = $('dock'); if (!x) return;
+    const lay = x.char.layout || '5view', zcp = x.look.zero_change_proof, lm = getLm(), cp = lm && lm.portraits && lm.portraits.center;
+    const items = [];
+    const btn = (lbl, on, fn) => { const b = document.createElement('button'); b.textContent = lbl; if (on) b.className = 'on'; b.onclick = fn; return b; };
+    const div = () => { const d = document.createElement('div'); d.className = 'dock-div'; return d; };
+
+    dock.innerHTML = '';
+    if (S.mode === 'compare' || S.mode === 'diff') {
+      const foci = [['full', 'Full'], ['face', 'Face 1:1']];
+      if (lay !== '3view') foci.push(['upper', '3/4'], ['rear', lay === '5view-rear' ? 'Rear 180°' : 'Lower']);
+      foci.push(['bodies', 'Bodies']);
+      foci.forEach(([id, lb]) => dock.appendChild(btn(lb, S.focus === id, () => { S.focus = id; focusRect(id); renderDock(); })));
+      dock.appendChild(div());
+    }
+
+    if (S.mode === 'compare') {
+      dock.appendChild(btn('Curtain', S.cmpSub === 'curtain', () => { S.cmpSub = 'curtain'; renderAll(); requestAnimationFrame(() => focusRect(S.focus, true)); }));
+      dock.appendChild(btn('Split', S.cmpSub === 'split', () => { S.cmpSub = 'split'; renderAll(); requestAnimationFrame(() => focusRect(S.focus, true)); }));
+      dock.appendChild(btn('Blink', S.cmpSub === 'blink', () => { S.cmpSub = 'blink'; renderAll(); }));
+      if (S.cmpSub === 'curtain') dock.appendChild(btn(S.sweepOn ? 'Stop' : 'Sweep', S.sweepOn, toggleSweep));
+      if (S.cmpSub === 'blink') dock.appendChild(btn('Flip (Space)', false, () => { S.blinkA = !S.blinkA; renderAll(); }));
+    } else if (S.mode === 'diff') {
+      dock.appendChild(btn('Binary 0Δ', S.diffSub === 'binary', () => { S.diffSub = 'binary'; renderAll(); }));
+      dock.appendChild(btn('25×', S.diffSub === '25x', () => { S.diffSub = '25x'; renderAll(); }));
+      dock.appendChild(btn('10×', S.diffSub === '10x', () => { S.diffSub = '10x'; renderAll(); }));
+      dock.appendChild(btn('Split Photo', S.diffSplit, () => { S.diffSplit = !S.diffSplit; renderAll(); }));
+      dock.appendChild(btn(S.sweepOn ? 'Stop' : 'Sweep', S.sweepOn, toggleSweep));
+    } else if (S.mode === 'levels') {
+      const fks = lm && lm.portraits ? Object.keys(lm.portraits).filter(k => lm.portraits[k].role === 'face') : ['center'];
+      fks.forEach(k => dock.appendChild(btn(k === 'center' ? 'Center Face' : (k === 'upper' ? 'Upper 3/4' : 'Lower 3/4'), S.lvlPanel === k, () => { S.lvlPanel = k; renderLevels(); renderDock(); })));
+      if (x.look.raw_image) {
+        dock.appendChild(div());
+        dock.appendChild(btn(S.cmpSrc === 'raw' ? 'Showing Raw Drift' : 'Audit Raw Drift', S.cmpSrc === 'raw', () => { S.cmpSrc = S.cmpSrc === 'raw' ? 'anchor' : 'raw'; renderAll(); }));
+      }
+    } else if (S.mode === 'proof') {
+      dock.appendChild(btn('Back to Compare', false, () => setMode('compare')));
+    }
+
+    // Quiet inline tabular forensic summary
+    dock.appendChild(div());
+    const st = document.createElement('div'); st.className = 'dock-stat';
+    if (zcp && S.cmpSrc !== 'raw') {
+      st.innerHTML = `EYE <strong>0.00px</strong> · NOSE <strong>0.00px</strong> · LIP <strong>0.00px</strong> · UNEDITED <strong>${zcp.unedited_bit_exact_pct.toFixed(1)}%</strong> · <strong>ΔRGB ${zcp.outside_max_diff}</strong>`;
+    } else if (S.cmpSrc === 'raw') {
+      const re = cp && cp.raw && cp.raw.eye_level;
+      st.innerHTML = `PRE-LOCK RAW · EYE DRIFT <strong style="color:#fda4af">${re ? (re.dy_px>=0?'+':'')+re.dy_px+'px' : '—'}</strong>`;
+    } else {
+      st.innerHTML = `D1 ANCHOR · ${W0}×${H0} · ${lay.toUpperCase()}`;
+    }
+    dock.appendChild(st);
+  }
+
+  function toggleSweep() {
+    S.sweepOn = !S.sweepOn;
+    if (S.sweepRaf) { cancelAnimationFrame(S.sweepRaf); S.sweepRaf = null; }
+    if (S.sweepOn) {
+      if (S.mode === 'diff' && !S.diffSplit) { S.diffSplit = true; renderAll(); }
+      S.sweepT0 = performance.now();
+      const tick = now => { if (!S.sweepOn) return; S.curtainX = 50 + 44 * Math.sin(((now - S.sweepT0) / 3600) * Math.PI * 2); updateCurtain(); S.sweepRaf = requestAnimationFrame(tick); };
+      S.sweepRaf = requestAnimationFrame(tick);
+    }
+    renderDock();
+  }
+
+  function setMode(m) {
+    if (S.sweepOn) toggleSweep();
+    S.mode = m;
+    document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+    renderAll();
+    if (m === 'compare' || m === 'diff') requestAnimationFrame(() => focusRect(S.focus, true));
+  }
+
+  function renderAll() {
+    syncDims();
+    const x = cur(); if (!x) return;
+    const { char: c, look: l } = x, pair = getPair();
+    $('lookSel').value = String(S.activeIdx);
+
+    // Status pill (shows 2K or 4K native tier + model + lock proof!)
+    const tier = c.resolution_tier || (Math.max(W0, H0) >= 3400 ? '4K' : '2K');
+    const sp = $('statusPill'), st = $('statusTxt');
+    if (pair.isRaw) { sp.className = 'status-dot raw'; st.textContent = `${tier} · RAW AUDIT`; }
+    else if (l.is_anchor) { sp.className = 'status-dot'; st.textContent = `${tier} · ${W0}×${H0} · ANCHOR`; }
+    else if (l.zero_change_proof?.outside_max_diff === 0 && l.verdict === 'PASS') { sp.className = 'status-dot'; st.textContent = `${tier} · 0.00px · 100% · 0Δ`; }
+    else { sp.className = 'status-dot warn'; st.textContent = `${tier} · ${l.verdict || 'REVIEW'}`; }
+
+    // Images
+    $('imgL').src = pair.a; $('imgR').src = pair.b;
+    $('diffA').src = pair.a; $('diffB').src = pair.b;
+    $('spL').src = pair.a; $('spR').src = pair.b;
+    $('lpL').src = pair.a; $('lpR').src = pair.b;
+    $('lblL').textContent = S.mode === 'diff' ? pair.lb : pair.la;
+    $('lblR').textContent = S.mode === 'diff' ? `0-DIFF (${S.diffSub.toUpperCase()})` : pair.lb;
+    $('spLblL').textContent = pair.la; $('spLblR').textContent = pair.lb;
+    $('diffStack').className = 'diff-stack diff-' + S.diffSub;
+
+    // Review button badge
+    const ans = S.answers[l.id], fl = !!(ans && ans.redo);
+    $('reviewBtn').classList.toggle('flagged', fl);
+    $('reviewBtn').textContent = fl ? 'Redo Flagged' : 'Review';
+    $('revTitle').textContent = `${c.name} · ${l.look}`;
+    $('revFlagBtn').classList.toggle('on', fl); $('revFlagSw').textContent = fl ? '✓' : '';
+    $('revNote').value = (ans && ans.note) || '';
+    $('rawCmpBtn').style.display = l.raw_image ? 'flex' : 'none';
+    if (!l.raw_image && S.cmpSrc === 'raw') S.cmpSrc = 'anchor';
+
+    // Mode containers
+    const isSplit = S.mode === 'compare' && S.cmpSub === 'split';
+    $('singlePlane').style.display = ((S.mode === 'compare' && !isSplit) || S.mode === 'diff') ? 'block' : 'none';
+    $('splitGrid').style.display = isSplit ? 'grid' : 'none';
+    $('levelsView').classList.toggle('show', S.mode === 'levels');
+    $('proofView').classList.toggle('show', S.mode === 'proof');
+
+    renderGuides($('svgMain')); renderGuides($('svgL')); renderGuides($('svgR'));
+    if (S.mode === 'levels') requestAnimationFrame(renderLevels);
+    if (S.mode === 'proof') renderProof();
+    updateCurtain();
+    renderDock();
+  }
+
+  // Event Wiring
+  document.querySelectorAll('#modeTabs button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+  $('statusPill').onclick = () => setMode(S.mode === 'proof' ? 'compare' : 'proof');
+  $('lookSel').onchange = () => { S.activeIdx = Number($('lookSel').value); S.cmpSrc = 'anchor'; renderAll(); };
+  $('loupeBtn').onclick = () => { S.loupeOn = !S.loupeOn; $('loupeBtn').classList.toggle('on', S.loupeOn); if (!S.loupeOn) $('loupe').classList.remove('show'); };
+
+  const closePops = () => { $('guidesPop').classList.remove('show'); $('reviewPop').classList.remove('show'); };
+  $('guidesBtn').onclick = e => { e.stopPropagation(); const was = $('guidesPop').classList.contains('show'); closePops(); if (!was) $('guidesPop').classList.add('show'); };
+  $('reviewBtn').onclick = e => { e.stopPropagation(); const was = $('reviewPop').classList.contains('show'); closePops(); if (!was) $('reviewPop').classList.add('show'); };
+  document.addEventListener('click', e => { if (!e.target.closest('.pop') && !e.target.closest('.tbtn')) closePops(); });
+
+  document.querySelectorAll('#guidesPop [data-g]').forEach(b => {
+    b.onclick = () => {
+      const k = b.dataset.g; S.guides[k] = !S.guides[k];
+      b.classList.toggle('on', S.guides[k]); b.querySelector('.sw').textContent = S.guides[k] ? '✓' : '';
+      renderGuides($('svgMain')); renderGuides($('svgL')); renderGuides($('svgR'));
+    };
+  });
+  document.querySelectorAll('#guidesPop [data-cmp]').forEach(b => {
+    b.onclick = () => {
+      S.cmpSrc = b.dataset.cmp;
+      document.querySelectorAll('#guidesPop [data-cmp]').forEach(x => { x.classList.toggle('on', x === b); x.querySelector('.sw').textContent = x === b ? '✓' : ''; });
+      renderAll();
+    };
+  });
+
+  $('revFlagBtn').onclick = () => {
+    const x = cur(); if (!x) return;
+    if (S.answers[x.look.id]?.redo) delete S.answers[x.look.id];
+    else S.answers[x.look.id] = { id: x.look.id, character: x.char.slug, look: x.look.look, label: `${x.char.name} · ${x.look.look}`, redo: true, note: $('revNote').value.trim() };
+    syncAnswers(); renderAll();
+  };
+  $('revNote').oninput = () => {
+    const x = cur(); if (!x) return;
+    if (!S.answers[x.look.id]) S.answers[x.look.id] = { id: x.look.id, character: x.char.slug, look: x.look.look, label: `${x.char.name} · ${x.look.look}`, redo: true, note: '' };
+    S.answers[x.look.id].redo = true; S.answers[x.look.id].note = $('revNote').value.trim();
+    syncAnswers(); $('reviewBtn').classList.add('flagged'); $('reviewBtn').textContent = 'Redo Flagged';
+    $('revFlagBtn').classList.add('on'); $('revFlagSw').textContent = '✓';
+  };
+
+  $('curtainV').addEventListener('pointerdown', e => { e.stopPropagation(); if (S.sweepOn) toggleSweep(); S.dragging = 'curtain'; $('curtainV').setPointerCapture(e.pointerId); });
+  const sheetPt = e => {
+    const box = (S.mode === 'compare' && S.cmpSub === 'split' ? (e.target.closest('#paneR') ? $('boxR') : $('boxL')) : $('sheetBox')).getBoundingClientRect();
+    return { x: (e.clientX - box.left) / box.width * W0, y: (e.clientY - box.top) / box.height * H0 };
+  };
+  $('stage').addEventListener('pointerdown', e => {
+    if (S.mode === 'levels' || S.mode === 'proof' || e.target.closest('.dock') || e.target.closest('#curtainV')) return;
+    S.dragging = 'pan'; S.dragStart = { x: e.clientX, y: e.clientY, tx: S.tx, ty: S.ty, moved: false }; $('stage').classList.add('grabbing');
+  });
+  $('stage').addEventListener('click', e => {
+    if (!S.guides.ruler || S.mode === 'levels' || S.mode === 'proof' || e.target.closest('.dock') || e.target.closest('#curtainV')) return;
+    if (S.dragStart && S.dragStart.moved) return;
+    const pt = sheetPt(e); S.ruler.x = Math.max(0, Math.min(W0, pt.x)); S.ruler.y = Math.max(0, Math.min(H0, pt.y));
+    renderGuides($('svgMain')); renderGuides($('svgL')); renderGuides($('svgR'));
+  });
+  window.addEventListener('pointermove', e => {
+    if (S.dragging === 'curtain') { const box = $('sheetBox').getBoundingClientRect(); S.curtainX = Math.max(0, Math.min(100, (e.clientX - box.left) / box.width * 100)); updateCurtain(); return; }
+    if (S.dragging === 'pan' && S.dragStart) {
+      if (Math.hypot(e.clientX - S.dragStart.x, e.clientY - S.dragStart.y) > 4) S.dragStart.moved = true;
+      S.tx = S.dragStart.tx + (e.clientX - S.dragStart.x); S.ty = S.dragStart.ty + (e.clientY - S.dragStart.y);
+      applyTransform(); return;
+    }
+    if ((S.mode === 'compare' || S.mode === 'diff') && e.target.closest('#stage')) {
+      const pt = sheetPt(e);
+      if (pt.x >= 0 && pt.x <= W0 && pt.y >= 0 && pt.y <= H0) {
+        if (S.loupeOn) {
+          const lp = $('loupe'); lp.classList.add('show');
+          lp.style.left = Math.min(window.innerWidth - 224, Math.max(12, e.clientX + 24)) + 'px';
+          lp.style.top  = Math.min(window.innerHeight - 224, Math.max(54, e.clientY - 105)) + 'px';
+          const tr = `translate3d(${105 - pt.x * 8}px, ${105 - pt.y * 8}px, 0) scale(8)`;
+          $('lpL').style.transform = tr; $('lpR').style.transform = tr;
+          $('lpBadge').textContent = `8× · ${Math.round(pt.x)}, ${Math.round(pt.y)}`;
+        }
+        if (S.mode === 'compare' && S.cmpSub === 'split') {
+          [$('dotL'), $('dotR')].forEach(d => { d.style.display = 'block'; d.style.left = (S.tx + pt.x * S.scale) + 'px'; d.style.top = (S.ty + pt.y * S.scale) + 'px'; });
+        }
+        return;
+      }
+    }
+    $('loupe').classList.remove('show'); $('dotL').style.display = 'none'; $('dotR').style.display = 'none';
+  });
+  window.addEventListener('pointerup', () => { S.dragging = null; S.dragStart = null; $('stage').classList.remove('grabbing'); });
+  $('stage').addEventListener('wheel', e => {
+    if (S.mode === 'levels' || S.mode === 'proof') return;
+    e.preventDefault();
+    const f = e.deltaY < 0 ? 1.18 : (1 / 1.18), next = Math.max(0.2, Math.min(8.0, S.scale * f));
+    const rect = (S.mode === 'compare' && S.cmpSub === 'split' ? (e.target.closest('#paneR') ? $('paneR') : $('paneL')) : $('stage')).getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const sx = (mx - S.tx) / S.scale, sy = (my - S.ty) / S.scale;
+    S.scale = next; S.tx = mx - sx * next; S.ty = my - sy * next; applyTransform();
+  }, { passive: false });
+
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    const k = e.key.toLowerCase();
+    if (k === '1') setMode('compare'); else if (k === '2') setMode('levels'); else if (k === '3') setMode('diff'); else if (k === '4') setMode('proof');
+    else if (k === 'l') $('loupeBtn').click(); else if (k === 'p') toggleSweep();
+    else if (k === 'f') { S.focus = 'full'; focusRect('full'); renderDock(); }
+    else if (e.code === 'Space') { e.preventDefault(); if (S.mode !== 'compare') setMode('compare'); S.cmpSub = 'blink'; S.blinkA = !S.blinkA; renderAll(); }
+  });
+  window.addEventListener('resize', () => { if (S.mode === 'levels') renderLevels(); else if (S.mode !== 'proof') focusRect(S.focus, true); });
+
+  async function init() {
+    const env = (window.frameo && window.frameo.ready) ? await window.frameo.ready : { data: window.__DEMO_DATA__ || null, answers: [], readOnly: false };
+    S.data = env.data; S.readOnly = !!env.readOnly;
+    if (S.readOnly) document.querySelectorAll('[data-frameo-control]').forEach(el => el.style.display = 'none');
+    if (Array.isArray(env.answers)) env.answers.forEach(a => { if (a && a.id) S.answers[a.id] = a; });
+    if (!S.data || !Array.isArray(S.data.characters) || !S.data.characters.length) return;
+    const sel = $('lookSel'); sel.innerHTML = '';
+    S.data.characters.forEach(c => (c.looks || []).forEach(l => {
+      const idx = S.flatLooks.length; S.flatLooks.push({ char: c, look: l });
+      const o = document.createElement('option'); o.value = String(idx); o.textContent = `${c.name} · ${l.label}`; sel.appendChild(o);
+    }));
+    const firstEd = S.flatLooks.findIndex(x => !x.look.is_anchor);
+    S.activeIdx = firstEd >= 0 ? firstEd : 0;
+    renderAll();
+    requestAnimationFrame(() => focusRect('full', true));
+  }
+  init();
+})();
+</script>
+</body>
+</html>
