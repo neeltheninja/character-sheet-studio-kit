@@ -4,14 +4,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 from .align import align_body_figure_silhouette, align_portrait_robust, align_rear_fixed_context, align_rgba_occluder_to_bgr
+from .joins import measure_joins
 from .landmarks import measure_landmark_proof
-from .layouts import REAR_LAYOUT, lab_median, scale_layout, strip_white_border_line, studio_wall_mask, to_lab, uniform_wall_color_match
+from .layouts import REAR_LAYOUT, bright_line_rows, lab_median, scale_layout, strip_white_border_line, studio_wall_mask, to_lab, uniform_wall_color_match
 from .mask_engine import build_edit_windows, composite_bodies_vfx, composite_portrait_vfx, guard_panel, read_rear_permissions, rear_surface_vfx
 from .retinex import match_local_grain_bgr
 
-def collect_changed_islands(orig_bgr, out_bgr, layout):
+def collect_changed_islands(orig_bgr, out_bgr, layout, cfg=None):
     H, W = orig_bgr.shape[:2]
-    cfg = scale_layout(layout, W, H)
+    cfg = cfg or scale_layout(layout, W, H)
     diff_m = (orig_bgr != out_bgr).any(axis=2)
     lo, lt = to_lab(orig_bgr), to_lab(out_bgr)
     dE = np.sqrt(((lo - lt) ** 2).sum(axis=2))
@@ -45,6 +46,28 @@ def collect_changed_islands(orig_bgr, out_bgr, layout):
     islands.sort(key=lambda d: d["changed_px"], reverse=True)
     return islands[:25]
 
+def sheet_geometry(baseline, layout, W, H):
+    """Panels and colour probes measured by `csstudio baseline` on this same anchor; without a baseline, the official positions."""
+    if not baseline:
+        return scale_layout(layout, W, H)  # the command line stops first (require_official) when that would be wrong
+    b = json.loads(Path(baseline).read_text(encoding="utf-8"))
+    if b.get("layout") != layout or list(b.get("dims", [])) != [W, H]:
+        raise ValueError(f"baseline is for {b.get('layout')} {b.get('dims')}, not {layout} [{W}, {H}]")
+    cfg = scale_layout(layout, W, H, b["joins"])
+    for k in ("skin_boxes", "bg_boxes"):
+        cfg[k] = {n: tuple(v) for n, v in b[k].items()}
+    return cfg
+
+def require_official(sheet, layout):
+    """Without a baseline the official panel positions are used. Stop when this sheet's panels are somewhere else."""
+    im = cv2.imread(str(sheet))
+    if im is None:
+        raise FileNotFoundError(f"cannot read {sheet}")
+    m = measure_joins(im, layout)
+    off = {k: v for k, v in m["offsets_px"].items() if m["found"][k] and k != "bisector_x" and abs(v) > .02 * im.shape[1]}
+    if off:
+        raise SystemExit(f"This sheet's panels are not at the official positions {off}: add --baseline baseline.json")
+
 def _load_edit_mask(path, W, H):
     m = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if m is None: raise FileNotFoundError(f"Cannot read edit_mask: {path}")
@@ -55,7 +78,7 @@ def _load_edit_mask(path, W, H):
     return cv2.dilate(b.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))) > 0
 
 def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view", d1_anchor=None,
-                   config_path=None, retinex_detail=False, diff_out=None, edit_mask=None, occluder_matte=None):
+                   config_path=None, retinex_detail=False, diff_out=None, edit_mask=None, occluder_matte=None, baseline=None):
     t0 = time.time()
     cfg_tune = json.loads(Path(config_path).read_text(encoding="utf-8")) if config_path else {}
     use_retinex = bool(retinex_detail or cfg_tune.get("retinex_detail", False))
@@ -66,7 +89,8 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
     Ha, Wa = orig.shape[:2]; Hc, Wc = cand_raw.shape[:2]
 
     # Native 2K or 4K layout scaling — NEVER downscales a 4K anchor!
-    cfg = scale_layout(layout, Wa, Ha)
+    cfg = sheet_geometry(baseline, layout, Wa, Ha)
+    rear_layout = layout == REAR_LAYOUT
     rs = cfg["scale"]
 
     upscaled_from_lower_res = Wc < Wa * 0.85
@@ -96,6 +120,8 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
         "layout": layout, "geometry_id": cfg["geometry_id"],
         "resolution_tier": cfg["resolution_tier"], "dims": [Wa, Ha], "raw_dims": [Wc, Hc],
         "cross_res_upscaled": upscaled_from_lower_res, "panels": {},
+        "geometry_source": "measured_on_anchor" if baseline else "official",
+        "panel_rects": {k: list(v) for k, v in cfg["rear_panels"].items()},
     }
     if occ_info is not None:
         rep["occluder_align"] = occ_info
@@ -103,8 +129,8 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
         rep["edit_mask_applied"] = True
 
     windows = {}
-    if layout == REAR_LAYOUT:
-        permissions, how = read_rear_permissions(report_path)
+    if rear_layout:
+        permissions, how = read_rear_permissions(report_path, cfg["geometry_id"])
         rep["permissions_source"] = how
         rep["locks"] = {}
         for key, rule in permissions.items():
@@ -189,7 +215,7 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
     out[~active] = orig[~active]
     alpha_full[~active] = 0.0
 
-    if layout == REAR_LAYOUT:
+    if rear_layout:
         cinfo_b["bit_exact_pct"] = round(float((out[:, :bx] == o_bod).all(axis=2).mean() * 100.0), 4)
         cinfo_b["edit_area_pct"] = round(float((alpha_full[:, :bx] > 0).mean() * 100.0), 4)
         if Path(out_path).suffix.lower() != ".png":
@@ -240,8 +266,8 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
     panel_bg_dE_orig = max(float(np.linalg.norm(a - b)) for a in bg_meds_orig for b in bg_meds_orig)
     panel_bg_drift = abs(panel_bg_dE - panel_bg_dE_orig)
 
-    landmarks_qc = measure_landmark_proof(orig, out, cand_im, layout)
-    islands = collect_changed_islands(orig, out, layout)
+    landmarks_qc = measure_landmark_proof(orig, out, cand_im, layout, cfg)
+    islands = collect_changed_islands(orig, out, layout, cfg)
 
     rep["zero_change_proof"] = {
         "total_pixels": total_px, "unedited_pixels": unedited_px,
@@ -265,16 +291,12 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
     }
     rep["verdict"] = "PASS" if (bg_ok and panel_bg_drift <= 1.5 and outside_max_diff == 0 and occ_solid_max in (None, 0)) else "WARN_REVIEW"
 
-    if layout == REAR_LAYOUT:
+    if rear_layout:
         if not np.array_equal(cv2.imread(str(out_path)), out):
             raise IOError("PNG verification failed")
         locked = all(s["ok"] for s in rep["locks"].values())
         valid_align = not rep["panels"]["rear_head"]["align"].get("check_alignment", False)
-        rx0, ry0 = cfg["portraits"]["rear_head"][0], cfg["portraits"]["rear_head"][1]
-        sy0, sy1 = max(0, ry0 - int(round(4 * rs))), min(Ha, ry0 + int(round(6 * rs)))
-        strip = cv2.cvtColor(out[sy0:sy1, rx0 + 8:Wa - 8], cv2.COLOR_BGR2GRAY)
-        wall_val = np.median([np.median(cv2.cvtColor(orig[y:t, x:r], cv2.COLOR_BGR2GRAY)) for x, y, r, t in bg_boxes_eff.values()])
-        rows = [sy0 + i for i, row in enumerate(strip) if np.median(row) > wall_val + 45]
+        rows = bright_line_rows(out, cfg)
         rep["final_qc"]["rear_head"] = {"role": "posterior_180", "visual_review_required": True, "bright_join_rows": rows, "locked_metrics_ok": locked, "stable_alignment": valid_align}
         if not locked or not valid_align or rows:
             rep["verdict"] = "WARN_REVIEW"
@@ -286,26 +308,37 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
         cv2.imwrite(str(diff_out), d_col)
 
     # Resolution-scaled 6-tile + optional rear diagnostic board
-    sx, sy = Wa / 2828.0, Ha / 1590.0
-    scrop = lambda x0, y0, x1, y1: out[int(y0*sy):int(y1*sy), int(x0*sx):int(x1*sx)]
-    p1 = cv2.resize(scrop(1250, 120, 2050, 920) if layout in ("5view", REAR_LAYOUT) else scrop(1650, 120, 2450, 920), (600, 600), interpolation=cv2.INTER_AREA)
-    p2 = cv2.resize(scrop(1180, 950, 2140, 1590) if layout in ("5view", REAR_LAYOUT) else scrop(1580, 950, 2540, 1590), (600, 400), interpolation=cv2.INTER_AREA)
-    p4 = cv2.resize(out[int(40*sy):Ha, int(260*sx):min(Wa, bx + int(60*sx))], (520, 1000), interpolation=cv2.INTER_AREA)
-    p3 = cv2.resize(out[int(50*sy):int(1550*sy), cfg["portraits"]["upper"][0]:Wa], (420, 1000), interpolation=cv2.INTER_AREA) if layout in ("5view", REAR_LAYOUT) else cv2.resize(out[int(40*sy):Ha, 0:int(460*sx)], (420, 1000), interpolation=cv2.INTER_AREA)
-    al_vis = cv2.resize(cv2.applyColorMap((alpha_full * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), (600, 338), interpolation=cv2.INTER_AREA)
-    diff_vis = cv2.resize(cv2.applyColorMap(np.clip(abs_diff.mean(axis=2) * 6.0, 0, 255).astype(np.uint8), cv2.COLORMAP_INFERNO), (600, 338), interpolation=cv2.INTER_AREA)
+    sy = Ha / 1590.0
+
+    def fit_in(img, w, h):
+        """Undistorted, centred on light grey: sheets and panels come in different shapes."""
+        s = min(w / img.shape[1], h / img.shape[0])
+        r = cv2.resize(img, (max(1, int(img.shape[1] * s)), max(1, int(img.shape[0] * s))), interpolation=cv2.INTER_AREA)
+        box = np.full((h, w, 3), 240, np.uint8)
+        y, x = (h - r.shape[0]) // 2, (w - r.shape[1]) // 2
+        box[y:y + r.shape[0], x:x + r.shape[1]] = r
+        return box
+    def tile(panel, top, height, size):
+        """A centred, undistorted crop of one panel, starting at share `top` of its height."""
+        x0, y0, x1, y1 = cfg["portraits"][panel]
+        h = min(int(height * sy), y1 - y0); w = min(int(h * size[0] / size[1]), x1 - x0); h = int(w * size[1] / size[0])
+        a, b = (x0 + x1 - w) // 2, min(y0 + int(top * (y1 - y0)), y1 - h)
+        return cv2.resize(out[b:b + h, a:a + w], size, interpolation=cv2.INTER_AREA)
+    p1, p2 = tile("center", .075, 800, (600, 600)), tile("center", .60, 640, (600, 400))
+    p4 = fit_in(out[:, :bx], 520, 1000)
+    p3 = fit_in(out[:, cfg["portraits"]["upper"][0]:Wa] if "upper" in cfg["portraits"] else out[:, :mid], 420, 1000)
+    al_vis = fit_in(cv2.applyColorMap((alpha_full * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS), 600, 338)
+    diff_vis = fit_in(cv2.applyColorMap(np.clip(abs_diff.mean(axis=2) * 6.0, 0, 255).astype(np.uint8), cv2.COLORMAP_INFERNO), 600, 338)
     board = np.full((1020, 2190, 3), 240, dtype=np.uint8)
     board[10:610, 10:610] = p1; board[615:1015, 10:610] = p2
     board[10:1010, 620:1140] = p4; board[10:1010, 1150:1570] = p3
     board[10:348, 1580:2180] = al_vis; board[365:703, 1580:2180] = diff_vis
-    if layout == REAR_LAYOUT:
+    if rear_layout:
         rx0, ry0, rx1, ry1 = cfg["portraits"]["rear_head"]
-        board[10:1010, 1150:1570] = 240
-        board[10:1010, 1179:1541] = cv2.resize(out[:, rx0:Wa], (362, 1000), interpolation=cv2.INTER_AREA)
         band = np.full((1020, 1748, 3), 240, np.uint8)
         for j, img in enumerate((orig[ry0:ry1, rx0:rx1], out[ry0:ry1, rx0:rx1], cv2.applyColorMap((alpha_full[ry0:ry1, rx0:rx1] * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS))):
             x = 5 + 581 * j
-            band[10:814, x:x + 576] = cv2.resize(img, (576, 804), interpolation=cv2.INTER_AREA)
+            band[10:814, x:x + 576] = fit_in(img, 576, 804)
             cv2.putText(band, ("PARENT", "RESULT", "APPLIED ALPHA")[j], (x + 8, 849), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (40, 40, 40), 2)
         rb_h = int(round(128 * sy))
         band[873:1001, 5:541] = cv2.resize(orig[:rb_h, mid:bx], (536, 128), interpolation=cv2.INTER_AREA)

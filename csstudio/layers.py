@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from .align import align_rgba_occluder_to_bgr
-from .composite import collect_changed_islands
+from .composite import collect_changed_islands, sheet_geometry
 from .landmarks import measure_landmark_proof
 from .layouts import scale_layout
 
@@ -26,7 +26,7 @@ def prep_binary_mask(mask_src, target_w, target_h, out_path, dilate_px=8):
     cv2.imwrite(str(out_path), b)
     return {"out": str(out_path), "size": [target_w, target_h], "white_pct": round(float((b > 127).mean() * 100.0), 2)}
 
-def compose_layers(manifest_path, out_path, report_path=None, layout="5view"):
+def compose_layers(manifest_path, out_path, report_path=None, layout="5view", baseline=None):
     """
     Manifest schema:
     {
@@ -45,7 +45,7 @@ def compose_layers(manifest_path, out_path, report_path=None, layout="5view"):
     base_bgr = cv2.imread(str(spec["base"]))
     if base_bgr is None: raise FileNotFoundError(f"Cannot read base: {spec['base']}")
     H, W = base_bgr.shape[:2]
-    cfg = scale_layout(layout_use, W, H)
+    cfg = sheet_geometry(baseline, layout_use, W, H)
 
     comp = base_bgr.astype(np.float32)
     active_union = np.zeros((H, W), dtype=bool)
@@ -109,12 +109,12 @@ def compose_layers(manifest_path, out_path, report_path=None, layout="5view"):
     outside_max_diff = int(abs_diff[~active_union].max()) if (~active_union).any() else 0
     uned_px = int((~active_union).sum()); tot_px = int(active_union.size)
     uned_ex = int(((out_u8 == base_bgr).all(axis=2) & (~active_union)).sum())
-    islands = collect_changed_islands(base_bgr, out_u8, layout_use)
-    landmarks_qc = measure_landmark_proof(base_bgr, out_u8, out_u8, layout_use)
+    islands = collect_changed_islands(base_bgr, out_u8, layout_use, cfg)
+    landmarks_qc = measure_landmark_proof(base_bgr, out_u8, out_u8, layout_use, cfg)
 
     rep = {
         "mode": "layered_rgba_nb3", "layout": layout_use, "geometry_id": cfg["geometry_id"],
-        "dims": [W, H], "resolution_tier": cfg["resolution_tier"],
+        "dims": [W, H], "resolution_tier": cfg["resolution_tier"], "panel_rects": {k: list(v) for k, v in cfg["rear_panels"].items()},
         "layers": layer_logs, "elapsed_s": round(time.time() - t0, 2),
         "zero_change_proof": {
             "total_pixels": tot_px, "unedited_pixels": uned_px,

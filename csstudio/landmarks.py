@@ -3,7 +3,23 @@ import math
 import cv2
 import numpy as np
 from scipy import ndimage
+from .align import edge_shift
 from .layouts import scale_layout, studio_wall_mask, to_lab
+
+def eyes_in_faces(panel_bgr, min_frac):
+    """Most eyes found inside any face (front view or either profile) in this image. A real face gives 2; the back of a head gives 0."""
+    g = cv2.createCLAHE(2.0, (8, 8)).apply(cv2.cvtColor(panel_bgr, cv2.COLOR_BGR2GRAY))
+    s = min(1.0, 420.0 / max(g.shape))
+    g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    m, best = max(20, int(min(g.shape) * min_frac)), 0
+    eye = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
+    for name, flip in (("frontalface_alt2", False), ("frontalface_default", False), ("profileface", False), ("profileface", True)):
+        q = np.ascontiguousarray(g[:, ::-1]) if flip else g
+        for x, y, w, h in cv2.CascadeClassifier(cv2.data.haarcascades + f"haarcascade_{name}.xml").detectMultiScale(q, 1.05, 3, minSize=(m, m)):
+            best = max(best, min(2, len(eye.detectMultiScale(q[y:y + int(h * .6), x:x + w], 1.05, 4, minSize=(max(6, int(w * .12)),) * 2))))
+        if best == 2:
+            break
+    return best
 
 def _refine_pupil(gray, box):
     x, y, w, h = box
@@ -130,6 +146,8 @@ def detect_face_levels(panel_bgr, panel_name, x0_off, y0_off):
                 nose_cx = nx0 + float((np.arange(nb.shape[1]) * cd).sum() / cd.sum())
     else:
         nose_y = eye_y + 0.64 * ipd
+    if panel_name == "center" and method == "haar_pupil_refined":  # straight-on: the nose sits between the eyes, whatever the light does
+        nose_cx = float(np.clip(nose_cx, 0.5 * (lx + rx) - 0.05 * ipd, 0.5 * (lx + rx) + 0.05 * ipd))
 
     ly0, ly1 = max(0, int(round(nose_y + 0.22 * ipd))), min(H, int(round(nose_y + 0.72 * ipd)))
     lx0, lx1 = max(0, int(round(nose_cx - 0.50 * ipd))), min(W, int(round(nose_cx + 0.50 * ipd)))
@@ -199,9 +217,9 @@ def detect_body_levels(panel_bgr, name, x0_off, y0_off):
     x_cen = float(np.median(xs[mid])) if mid.sum() > 200 else float(np.median(xs))
     return {"panel": name, "panel_rect": [x0_off, y0_off, x0_off + W, y0_off + H], "neck_crop_y": 0, "sole_y": round(y0_off + y_sole, 1), "center_x": round(x0_off + x_cen, 1)}
 
-def measure_sheet_landmarks(im_bgr, layout):
+def measure_sheet_landmarks(im_bgr, layout, cfg=None):
     H, W = im_bgr.shape[:2]
-    cfg = scale_layout(layout, W, H)
+    cfg = cfg or scale_layout(layout, W, H)
     faces = {}
     for pk, (x0, y0, x1, y1) in cfg["portraits"].items():
         if pk == "rear_head":
@@ -233,9 +251,9 @@ def probe_band_proof(orig_bgr, test_bgr, box):
     status = "edited_or_occluded" if (be_pct < 85.0 and mean_de > 3.5) else ("bit_exact" if max_d == 0 else "shifted_or_touched")
     return {"box": [x0, y0, x1, y1], "dx_px": dx, "dy_px": dy, "bit_exact_pct": be_pct, "max_rgb_diff": max_d, "mean_dE": mean_de, "changed_px": ch_px, "total_px": tot_px, "status": status}
 
-def measure_landmark_proof(orig_bgr, out_bgr, cand_bgr, layout):
+def measure_landmark_proof(orig_bgr, out_bgr, cand_bgr, layout, cfg=None):
     H, W = orig_bgr.shape[:2]
-    cfg = scale_layout(layout, W, H)
+    cfg = cfg or scale_layout(layout, W, H)
     res = {"portraits": {}, "bodies": {}}
     for pk, (x0, y0, x1, y1) in cfg["portraits"].items():
         if pk == "rear_head":
@@ -268,13 +286,13 @@ def measure_landmark_proof(orig_bgr, out_bgr, cand_bgr, layout):
 
     for bk, (sx0, sy0, sx1, sy1) in cfg["body_halves"].items():
         bo = detect_body_levels(orig_bgr[sy0:sy1, sx0:sx1], bk, sx0, sy0)
-        bl = detect_body_levels(out_bgr[sy0:sy1, sx0:sx1], bk, sx0, sy0)
-        br = detect_body_levels(cand_bgr[sy0:sy1, sx0:sx1], bk, sx0, sy0)
+        # drift is read from the shoes and lower legs themselves: the lowest dark pixel is often only a contact shadow
+        feet = np.s_[sy0 + int(0.80 * (sy1 - sy0)):sy1, sx0:sx1]
+        locked, raw = (round(edge_shift(orig_bgr[feet], z[feet], sy1 - sy0)[1], 1) + 0.0 for z in (out_bgr, cand_bgr))
         res["bodies"][bk] = {
             "panel": bk, "panel_rect": [sx0, sy0, sx1, sy1], "neck_crop_y": 0,
-            "sole_y_orig": bo["sole_y"], "sole_y_locked": bl["sole_y"], "sole_y_raw": br["sole_y"],
-            "sole_drift_locked_px": round(bl["sole_y"] - bo["sole_y"], 1),
-            "sole_drift_raw_px": round(br["sole_y"] - bo["sole_y"], 1),
+            "sole_y_orig": bo["sole_y"], "sole_y_locked": round(bo["sole_y"] + locked, 1), "sole_y_raw": round(bo["sole_y"] + raw, 1),
+            "sole_drift_locked_px": locked, "sole_drift_raw_px": raw,
             "center_x": bo["center_x"],
         }
     return res

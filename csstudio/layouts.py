@@ -1,14 +1,17 @@
-"""Resolution-agnostic 16:9 studio character-sheet layout geometry (native 2K & 4K) + float32 CIE Lab utilities."""
+"""Studio character-sheet geometry (16:9, and 21:9 for bodies that need wider panels; native 2K & 4K) + float32 CIE Lab utilities."""
 import cv2
 import numpy as np
 
 # Canonical 2K reference canvas (16:9). Exact pixel match at 2828x1590; scales proportionally to ANY 2K or 4K 16:9 size!
 W0, H0 = 2828, 1590
 REAR_LAYOUT = "5view-rear"
+FACES = {"3view": 1414, "5view": 1756, "5view-rear": 1756}  # least width of the close-up block, its official size: a wider body takes a wider sheet, never the faces
+WIDE = 3710  # 21:9, the one wider shape both image engines return and video models accept
 
 LAYOUTS = {
     "5view": {
         "geometry_id": "f8-neck-v1",
+        "right_join_x": 2252,
         "body_join_x": 1072,
         "bisector_x": 536,
         "right_split_y": 786,
@@ -30,6 +33,7 @@ LAYOUTS = {
     },
     "3view": {
         "geometry_id": "f3-neck-v1",
+        "right_join_x": None,
         "body_join_x": 1414,
         "bisector_x": 707,
         "right_split_y": None,
@@ -51,6 +55,7 @@ LAYOUTS = {
 
 LAYOUTS[REAR_LAYOUT] = {
     "geometry_id": "f8-neck-rear-v1",
+    "right_join_x": 2252,
     "body_join_x": 1072,
     "bisector_x": 536,
     "right_split_y": 786,
@@ -85,47 +90,61 @@ def _sb(box, sx, sy, W, H):
         max(0, min(H, int(round(y1 * sy)))),
     )
 
-def scale_layout(layout, W, H):
-    """Returns exact panel/probe geometry scaled to ANY 16:9 2K or 4K resolution (identity at 2828x1590)."""
+JOIN_KEYS = ("bisector_x", "body_join_x", "right_join_x", "right_split_y")
+
+def _move_box(box, base, panels):
+    """Carry a probe box from its locked panel to the same place in that panel's measured rectangle."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    rects = {**base["body_halves"], **base["portraits"]}
+    key = next(k for k, (x0, y0, x1, y1) in rects.items() if x0 <= cx < x1 and y0 <= cy < y1)
+    (a0, b0, a1, b1), (x0, y0, x1, y1) = rects[key], panels[key]
+    fx, fy = (x1 - x0) / (a1 - a0), (y1 - y0) / (b1 - b0)
+    return (int(round(x0 + (box[0] - a0) * fx)), int(round(y0 + (box[1] - b0) * fy)), int(round(x0 + (box[2] - a0) * fx)), int(round(y0 + (box[3] - b0) * fy)))
+
+def scale_layout(layout, W, H, joins=None):
+    """Panel and probe geometry at any 2K or 4K size (identity at 2828x1590). Every sheet is 1590 reference pixels tall; on a sheet wider
+    than 16:9 the panel edges depend on the person, so pass joins; without them the close-ups are taken at official size at the right edge.
+    joins: panel edges of this person's guide, or measured on this anchor by `csstudio baseline`; they replace the positions above."""
     ar = W / max(1.0, float(H))
-    if not (1.60 <= ar <= 1.95):
-        raise ValueError(f"Character sheet must be 16:9 landscape, got {W}x{H} (ar={ar:.3f})")
+    if not (1.60 <= ar <= 2.45):
+        raise ValueError(f"Character sheet must be landscape, 16:9 to 21:9, got {W}x{H} (ar={ar:.3f})")
     base = LAYOUTS[layout]
-    if (W, H) == (W0, H0):
+    if (W, H) == (W0, H0) and not joins:
         out = dict(base)
         out["width"] = W; out["height"] = H; out["scale"] = 1.0
         out["resolution_tier"] = "2K"
-        out["wall_fallbacks"] = dict(WALL_FALLBACKS)
-        out["rear_panels"] = dict(REAR_PANELS)
+        out["wall_fallbacks"] = dict(base.get("wall_fallbacks", WALL_FALLBACKS))
+        out["rear_panels"] = {**base["body_halves"], **base["portraits"]}
         return out
     sx, sy = W / float(W0), H / float(H0)
-    bx = int(round(base["body_join_x"] * sx))
-    mid = int(round(base["bisector_x"] * sx))
-    rsy = int(round(base["right_split_y"] * sy)) if base["right_split_y"] is not None else None
-    cx1 = int(round(2252 * sx)) if layout != "3view" else W
-
-    if layout == "3view":
-        regions = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H), "center": (bx, 0, W, H)}
+    at = {k: None if base[k] is None else int(round(base[k] * (sy if k == "right_split_y" else sx))) for k in JOIN_KEYS}
+    if ar > 1.85:
+        bx = W - int(round(FACES[layout] * sy))
+        at.update(bisector_x=bx // 2, body_join_x=bx, right_join_x=None if base["right_join_x"] is None else W - int(round((W0 - base["right_join_x"]) * sy)))
+    for k, v in (joins or {}).items():
+        if at.get(k) is not None and v is not None:
+            at[k] = int(v)
+    mid, bx, cx1, rsy = (at[k] for k in JOIN_KEYS)
+    halves = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H)}
+    if cx1 is None:
         portraits = {"center": (bx, 0, W, H)}
-    elif layout == "5view":
-        regions = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H), "center": (bx, 0, cx1, H), "right": (cx1, 0, W, H)}
-        portraits = {"center": (bx, 0, cx1, H), "upper": (cx1, 0, W, rsy), "lower": (cx1, rsy, W, H)}
+        regions = {**halves, **portraits}
     else:
-        regions = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H), "center": (bx, 0, cx1, H), "upper": (cx1, 0, W, rsy), "rear_head": (cx1, rsy, W, H)}
-        portraits = {"center": (bx, 0, cx1, H), "upper": (cx1, 0, W, rsy), "rear_head": (cx1, rsy, W, H)}
-
-    body_halves = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H)}
-    rear_panels = {"front": (0, 0, mid, H), "rear": (mid, 0, bx, H), "center": (bx, 0, cx1, H), "upper": (cx1, 0, W, rsy or H // 2), "rear_head": (cx1, rsy or H // 2, W, H)}
+        last = "rear_head" if layout == REAR_LAYOUT else "lower"
+        portraits = {"center": (bx, 0, cx1, H), "upper": (cx1, 0, W, rsy), last: (cx1, rsy, W, H)}
+        regions = {**halves, **portraits} if last == "rear_head" else {**halves, "center": portraits["center"], "right": (cx1, 0, W, H)}
+    panels = {**halves, **portraits}
+    box = (lambda v: _move_box(v, base, panels)) if joins or ar > 1.85 else (lambda v: _sb(v, sx, sy, W, H))
     return {
         "geometry_id": base["geometry_id"],
         "width": W, "height": H, "scale": round(min(sx, sy), 4),
         "resolution_tier": resolution_tier(W, H),
-        "body_join_x": bx, "bisector_x": mid, "right_split_y": rsy,
-        "regions": regions, "portraits": portraits, "body_halves": body_halves,
-        "skin_boxes": {k: _sb(v, sx, sy, W, H) for k, v in base["skin_boxes"].items()},
-        "bg_boxes": {k: _sb(v, sx, sy, W, H) for k, v in base["bg_boxes"].items()},
-        "wall_fallbacks": {k: _sb(v, sx, sy, W, H) for k, v in WALL_FALLBACKS.items()},
-        "rear_panels": rear_panels,
+        "body_join_x": bx, "bisector_x": mid, "right_join_x": cx1, "right_split_y": rsy,
+        "regions": regions, "portraits": portraits, "body_halves": halves,
+        "skin_boxes": {k: box(v) for k, v in base["skin_boxes"].items()},
+        "bg_boxes": {k: box(v) for k, v in base["bg_boxes"].items()},
+        "wall_fallbacks": {k: box(v) for k, v in base.get("wall_fallbacks", WALL_FALLBACKS).items()},
+        "rear_panels": panels,
     }
 
 def to_lab(bgr):
@@ -191,3 +210,13 @@ def strip_white_border_line(reg_bgr, bg_luma, edge, max_px=6):
             if float(np.median(gray[i, :])) > bg_luma + 40 and float((gray[i, :] > bg_luma + 30).mean()) > 0.55:
                 out[i, :] = out[max_px + 2, :]
     return out
+
+def bright_line_rows(bgr, cfg):
+    """Rows of a leftover light divider on the right-column split: brighter than the picture both above and below it, across most of the width.
+    Pale clothing that simply ends at the split is not a divider."""
+    y, x0, rs = cfg["right_split_y"], cfg["right_join_x"] + 8, cfg["scale"]
+    near, far = max(3, int(round(6 * rs))), max(8, int(round(16 * rs)))
+    g = cv2.cvtColor(bgr[max(0, y - far):y + far, x0:cfg["width"] - 8], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    c = min(far, y)
+    above, below = np.median(g[:max(1, c - near)], 0), np.median(g[c + near:], 0)
+    return [int(y - c + i) for i in range(max(0, c - near), min(len(g), c + near)) if float((g[i] > np.maximum(above, below) + 18).mean()) > .55]

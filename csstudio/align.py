@@ -111,8 +111,81 @@ def align_portrait_robust(cand_bgr, orig_bgr):
     info["score_final"] = round(best_score, 3)
     return best_img, info
 
+def _edge_levels(orig_bgr, test_bgr, sizes):
+    """One cost function per working size, small to large.
+
+    Cost 0 = every edge of the parent has an edge of the same direction in the same place. Only the
+    direction counts, so new colours and soft contact shadows hardly matter.
+    """
+    H, W = orig_bgr.shape[:2]
+    cx, cy = W / 2.0, H / 2.0
+    gray = [cv2.cvtColor(z, cv2.COLOR_BGR2GRAY) for z in (orig_bgr, test_bgr)]
+    levels = []
+    for q in sizes:
+        def field(g):
+            g = cv2.GaussianBlur(cv2.resize(g, (max(8, int(round(W * q))), max(8, int(round(H * q)))), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 1.0)
+            gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0) / 8, cv2.Sobel(g, cv2.CV_32F, 0, 1) / 8
+            n = np.sqrt(gx * gx + gy * gy + 9.0)
+            return gx / n, gy / n
+        (ax, ay), (bx, by) = field(gray[0]), field(gray[1])
+        ok = np.hypot(ax, ay) > 0.6
+        ok[:3] = ok[-3:] = False
+        ok[:, :3] = ok[:, -3:] = False
+        ys, xs = np.where(ok)
+        n = len(ys) // 200 * 200                              # points laid out as an image: remap takes no side over 32766
+        if n == 0:
+            continue
+        xs, ys = xs[:n].reshape(-1, 200), ys[:n].reshape(-1, 200)
+        nx, ny = ax[ys, xs], ay[ys, xs]
+        X, Y = ((xs + 0.5) / q - 0.5).astype(np.float32), ((ys + 0.5) / q - 0.5).astype(np.float32)
+        full = float((nx * nx + ny * ny).sum())
+
+        def cost(p, q=q, X=X, Y=Y, nx=nx, ny=ny, bx=bx, by=by, full=full):
+            u = ((X - cx - p[1]) / p[0] + cx + 0.5) * q - 0.5
+            v = ((Y - cy - p[2]) / p[0] + cy + 0.5) * q - 0.5
+            sx, sy = (cv2.remap(f, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) for f in (bx, by))
+            return 1.0 - float(((nx * sx + ny * sy) ** 2).sum()) / full
+        levels.append((cost, 1.0 / q))
+    return levels
+
+def _refine_move(levels, p, H, lim, zoom=True):
+    """Best (scale about the middle, dx, dy) near p, in full-size pixels."""
+    dirs = [(0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+    if zoom:
+        dirs += [(1, 0, 0), (-1, 0, 0), (1, 0, 1), (-1, 0, -1), (1, 0, -1), (-1, 0, 1)]
+    for cost, px in levels:
+        best = cost(p)
+        for step in (2.0 * px, px, 0.5 * px, 0.25 * px):
+            ds = 2.0 * step / H
+            for _ in range(10):
+                tries = [(p[0] + i * ds, p[1] + j * step, p[2] + k * step) for i, j, k in dirs]
+                tries = [t for t in tries if abs(t[0] - 1) <= 0.06 and abs(t[1]) <= lim and abs(t[2]) <= lim]
+                v, t = min((cost(t), t) for t in tries)
+                if v >= best - 1e-5:
+                    break
+                best, p = v, t
+    return best, p
+
+def edge_shift(orig_bgr, test_bgr, H):
+    """How far the test picture sits from the parent, (dx, dy) in px: + is right and lower. H = height of the whole sheet."""
+    if np.array_equal(orig_bgr, test_bgr):
+        return 0.0, 0.0
+    levels = _edge_levels(orig_bgr, test_bgr, [min(1.0, v / H) for v in (225, 450, 900, H)])
+    if not levels:
+        return 0.0, 0.0
+    base = levels[-1][0]((1.0, 0.0, 0.0))
+    best, p = _refine_move(levels, (1.0, 0.0, 0.0), orig_bgr.shape[0], 40.0 * H / 1590.0, zoom=False)
+    return (0.0, 0.0) if best > base - 0.005 else (-p[1], -p[2])
+
 def align_body_figure_silhouette(cand_half, orig_half):
+    """Put the edited figure exactly on the parent's figure.
+
+    Contact shadows make the soles hard to read, so the silhouette estimate only competes with
+    leaving the figure where it is. Both are refined on the parent's edges (body outline, hands,
+    shoes, unchanged clothing), and the figure moves only when that fits clearly better.
+    """
     H, W = orig_half.shape[:2]
+
     def fg_stats(bgr):
         fg = ~studio_wall_mask(bgr)
         fg[:, :4] = False
@@ -123,21 +196,29 @@ def align_body_figure_silhouette(cand_half, orig_half):
             return None
         y_sole = float(np.percentile(ys, 99.6))
         mid = (ys > 0.15 * y_sole) & (ys < 0.85 * y_sole)
-        x_cen = float(np.median(xs[mid])) if mid.sum() > 200 else float(np.median(xs))
-        return y_sole, x_cen
+        return y_sole, float(np.median(xs[mid] if mid.sum() > 200 else xs))
 
     st_o, st_c = fg_stats(orig_half), fg_stats(cand_half)
+    info = {"method": "identity"}
     if st_o is None or st_c is None:
-        return cand_half.copy(), {"method": "identity"}
-    yo, xo = st_o
-    yc, xc = st_c
-    sc = float(np.clip(yo / max(yc, 1.0), 0.94, 1.06))
-    tx = float(np.clip(xo - sc * xc, -35.0, 35.0))
-    if abs(sc - 1.0) < 0.002 and abs(tx) < 1.5:
-        return cand_half.copy(), {"method": "identity_near_exact", "y_sole_orig": round(yo, 1), "y_sole_cand": round(yc, 1)}
-    M = np.array([[sc, 0.0, tx], [0.0, sc, 0.0]], dtype=np.float32)
-    warped = cv2.warpAffine(cand_half, M, (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
-    return warped, {"method": "silhouette_sole_lock", "y_sole_orig": round(yo, 1), "y_sole_cand": round(yc, 1), "scale": round(sc, 5), "tx": round(tx, 2)}
+        return cand_half.copy(), info
+    (yo, xo), (yc, xc) = st_o, st_c
+    s0 = float(np.clip(yo / max(yc, 1.0), 0.94, 1.06))
+    t0 = float(np.clip(xo - s0 * xc, -35.0, 35.0))
+    levels = _edge_levels(orig_half, cand_half, [min(1.0, v / H) for v in (225, 450, 900)])
+    if not levels:
+        return cand_half.copy(), info
+    cx, cy, lim, stay = W / 2.0, H / 2.0, 40.0 * H / 1590.0, (1.0, 0.0, 0.0)
+    base = levels[-1][0](stay)
+    best, p = min(_refine_move(levels, g, H, lim) for g in (stay, (s0, t0 + (s0 - 1) * cx, (s0 - 1) * cy)))
+    move = max(abs((p[0] - 1) * u + d) for u, d in ((-cx, p[1]), (cx, p[1]), (-cy, p[2]), (cy, p[2])))
+    info.update(fit_before=round(base, 4), fit_after=round(best, 4))
+    if move < 0.75 or best > base - 0.015:
+        return cand_half.copy(), info
+    m = np.float32([[p[0], 0, (1 - p[0]) * cx + p[1]], [0, p[0], (1 - p[0]) * cy + p[2]]])
+    out = cv2.warpAffine(cand_half, m, (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+    info.update(method="figure_edges_lock", scale=round(p[0], 5), tx=round(float(m[0, 2]), 2), ty=round(float(m[1, 2]), 2))
+    return out, info
 
 def align_rear_fixed_context(c, o, permitted):
     """Translation-only alignment on stationary textured context outside permitted rear_head edit window."""

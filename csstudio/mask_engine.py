@@ -337,13 +337,13 @@ def composite_bodies_vfx(orig_bod, cand_bod_aligned, retinex_detail=False, occ_a
     }
 
 # --- 5view-rear Strict Posterior Permission Guard ---
-def read_rear_permissions(report):
+def read_rear_permissions(report, geometry_id="f8-neck-rear-v1"):
     sidecar = Path(report).with_suffix(".rear.json")
     if not sidecar.exists():
         return {"rear_head": {}}, "default_freeze"
     doc = json.loads(sidecar.read_text(encoding="utf-8"))
-    if not isinstance(doc, dict) or set(doc) != {"geometry_id", "panels"} or doc["geometry_id"] != "f8-neck-rear-v1":
-        raise ValueError("Expected f8-neck-rear-v1 and panels only")
+    if not isinstance(doc, dict) or set(doc) != {"geometry_id", "panels"} or doc["geometry_id"] != geometry_id:
+        raise ValueError(f"Expected {geometry_id} and panels only")
     panels = doc["panels"]
     if not isinstance(panels, dict) or "rear_head" not in panels or set(panels) - set(REAR_PANELS):
         raise ValueError("Missing rear_head or unknown panel; do not substitute lower or rear")
@@ -363,7 +363,7 @@ def build_edit_windows(shape, rule):
                 raise ValueError("Use x,y x,y ...")
             v = np.array([tuple(map(int, s.split(","))) for s in points.split()], np.float64)
             if v.ndim != 2 or v.shape[1] != 2 or len(v) < 3 or (v < 0).any() or (v[:, 0] >= w).any() or (v[:, 1] >= h).any():
-                raise ValueError("Invalid local polygon coordinates")
+                raise ValueError(f"Invalid local polygon coordinates: use x=0..{w - 1}, y=0..{h - 1} for this panel")
             v = v.astype(np.int32)
             if cv2.contourArea(v) < 1:
                 raise ValueError("Empty polygon")
@@ -410,6 +410,38 @@ def rear_surface_vfx(o, c, detail):
     z = np.rint(o.astype(np.float32) + (cc.astype(np.float32) - o) * alpha[:, :, None]).clip(0, 255).astype(np.uint8)
     return z, alpha, {"d_wall": delta, "method": "rear_guided_vfx_no_skin"}
 
+def clothing_left_behind(o, proposed, allow):
+    """Pieces of the old garment that stay visible just outside an edit window.
+
+    A piece counts when the compositor wanted to change it clearly, the window kept it, and it has
+    the same colour as what was replaced right beside it inside the window. Hands, hair and trousers
+    next to a window differ in colour or barely change, and hairline slivers are ignored.
+    """
+    h, w = allow.shape
+    lab_o, lab_p = (cv2.cvtColor(v.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB) for v in (o, proposed))
+    moved = np.linalg.norm(cv2.GaussianBlur(lab_p - lab_o, (0, 0), 0.8), axis=2) > 12.0
+    thick = max(5, int(round(0.003 * h)) | 1)
+    pad = 2 * thick
+    kept = cv2.copyMakeBorder((moved & ~allow).astype(np.uint8), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    kept = cv2.morphologyEx(kept, cv2.MORPH_OPEN, np.ones((thick, thick), np.uint8))[pad:-pad, pad:-pad]
+    near = cv2.dilate(allow.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    ids, _ = ndimage.label(kept, structure=np.ones((3, 3)))
+    r, found = max(8, int(round(0.012 * h))), []
+    for i, sl in enumerate(ndimage.find_objects(ids), 1):
+        piece = ids[sl] == i
+        if piece.sum() < max(30, 4e-5 * h * w) or not (piece & near[sl]).any():
+            continue
+        y0, y1 = max(0, sl[0].start - r), min(h, sl[0].stop + r)
+        x0, x1 = max(0, sl[1].start - r), min(w, sl[1].stop + r)
+        box = np.s_[y0:y1, x0:x1]
+        edge = (ids[box] == i) & (cv2.dilate(allow[box].astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0)
+        beside = (cv2.dilate(edge.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0) & allow[box] & moved[box]
+        if beside.sum() < 30:
+            continue
+        if np.linalg.norm(np.median(lab_o[box][edge], 0) - np.median(lab_o[box][beside], 0)) < 10.0:
+            found.append({"box": [sl[1].start, sl[0].start, sl[1].stop, sl[0].stop], "px": int(piece.sum())})
+    return found
+
 def guard_panel(o, proposed, alpha, win):
     allow, detail, feather = win
     z = np.rint(o.astype(np.float32) + (proposed.astype(np.float32) - o) * feather[:, :, None]).clip(0, 255).astype(np.uint8)
@@ -422,6 +454,7 @@ def guard_panel(o, proposed, alpha, win):
     if n:
         counts = np.bincount(ids[changed], minlength=n + 1)
         missing = [i for i in range(1, n + 1) if counts[i] == 0]
+    left = clothing_left_behind(o, proposed, allow) if allow.any() else []
     stat = {
         "mode": "window" if allow.any() else "freeze",
         "allowed_px": int(allow.sum()),
@@ -430,6 +463,7 @@ def guard_panel(o, proposed, alpha, win):
         "changed_px": moved,
         "locked_bit_exact_pct": round(float((~changed)[~allow].mean() * 100.0), 6),
         "missing_detail": missing,
-        "ok": bool(leaks == 0 and (not allow.any() or moved > 0) and not missing),
+        "left_behind": left,
+        "ok": bool(leaks == 0 and (not allow.any() or moved > 0) and not missing and not left),
     }
     return z, alpha * feather, stat

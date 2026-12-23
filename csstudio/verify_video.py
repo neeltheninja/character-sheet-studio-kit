@@ -6,6 +6,7 @@ import json, math, os, shutil, subprocess, tempfile, wave
 from pathlib import Path
 import cv2
 import numpy as np
+from .layouts import scale_layout
 
 def _make_binary_diff_png(orig_bgr, lock_bgr, out_path):
     """Pure #000000 on every 0-diff pixel; radiant electric cyan with bright core contour on changed pixels."""
@@ -163,15 +164,15 @@ def _build_hyperframes_html(meta):
   .hud-name {{ font-weight: 800; font-size: 17px; letter-spacing: -0.01em; }}
   .hud-phase {{ font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; color: #22d3ee; letter-spacing: 0.08em; text-transform: uppercase; }}
 
-  /* Main 16:9 Precision Stage (1680 x 945 centered inside 1920x1080) */
+  /* Sheet stage: 1680 wide, as tall as the sheet's own shape, centred inside 1920x1080 */
   #stageFrame {{
-    position: absolute; left: 120px; top: 96px; width: 1680px; height: 945px;
+    position: absolute; left: 120px; top: {meta['stage_top']}px; width: 1680px; height: {meta['stage_h']}px;
     border-radius: 14px; overflow: hidden; z-index: 20;
     box-shadow: 0 28px 90px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.14);
     background: #000; opacity: 0;
   }}
-  #camWorld {{ position: absolute; left: 0; top: 0; width: 1680px; height: 945px; transform-origin: 0 0; }}
-  .layer-img {{ position: absolute; inset: 0; width: 1680px; height: 945px; display: block; }}
+  #camWorld {{ position: absolute; left: 0; top: 0; width: 1680px; height: {meta['stage_h']}px; transform-origin: 0 0; }}
+  .layer-img {{ position: absolute; inset: 0; width: 1680px; height: {meta['stage_h']}px; display: block; }}
 
   /* Clip Wrappers */
   #lockedClip {{ position: absolute; inset: 0; overflow: hidden; z-index: 5; }}
@@ -199,7 +200,7 @@ def _build_hyperframes_html(meta):
   #tagB {{ right: 18px; color: #34d399; border-color: rgba(16,185,129,0.55); }}
 
   /* SVG Laser Overlay inside CamWorld */
-  #laserSvg {{ position: absolute; inset: 0; width: 1680px; height: 945px; z-index: 22; pointer-events: none; overflow: visible; }}
+  #laserSvg {{ position: absolute; inset: 0; width: 1680px; height: {meta['stage_h']}px; z-index: 22; pointer-events: none; overflow: visible; }}
 
   /* Act 3 Right Frosted Tri-Axis Micro-Strip Proof Drawer */
   #stripDrawer {{
@@ -292,7 +293,7 @@ def _build_hyperframes_html(meta):
     <div class="hud-phase" id="hudPhase">ACT I · OPTICAL CURTAIN WIPE</div>
   </div>
 
-  <!-- Main 16:9 Sheet Stage -->
+  <!-- Sheet stage -->
   <div id="stageFrame" data-layout-allow-overflow>
     <div id="camWorld">
       <img class="layer-img" src="media/anchor.png" alt="Anchor">
@@ -409,7 +410,7 @@ def _build_hyperframes_html(meta):
   const faceX = cx * S0, faceY = ((ey + ly) * 0.5) * S0;
   const zoomScale = 2.08;
   const zoomTx = 530 - faceX * zoomScale;
-  const zoomTy = 472 - faceY * zoomScale;
+  const zoomTy = M.stage_h / 2 - faceY * zoomScale;
 
   // Helper state object driven deterministically by GSAP so seeking to ANY frame renders exact state!
   const ctrl = {{ wipe: 0.0, diffWipe: 0.0, odo: 0, phase: 0 }};
@@ -539,12 +540,13 @@ def export_verification_video(anchor_path, locked_path, report_path, out_mp4, ra
     fqc = qc.get("final_qc", {})
     lm = qc.get("landmarks_qc", {}).get("portraits", {})
     cp = lm.get("center", {})
+    home = list((qc.get("panel_rects") or {}).get("center") or scale_layout(layout, orig.shape[1], orig.shape[0])["portraits"]["center"])
     ey = float(cp.get("eye_level_y", 680.0))
     ny = float(cp.get("nose_level_y", 885.0))
     ly = float(cp.get("lip_level_y", 1035.0))
-    cx = float(cp.get("nose_mid_x", 1660.0 if layout != "3view" else 2120.0))
+    cx = float(cp.get("nose_mid_x", (home[0] + home[2]) / 2))
     ipd = float(cp.get("ipd_px", 330.0))
-    pr = cp.get("panel_rect", [1072, 0, 2252, 1590] if layout != "3view" else [1414, 0, 2828, 1590])
+    pr = cp.get("panel_rect", home)
     eye_L = cp.get("eye_L", [cx - ipd * 0.5, ey])
     eye_R = cp.get("eye_R", [cx + ipd * 0.5, ey])
 
@@ -564,7 +566,7 @@ def export_verification_video(anchor_path, locked_path, report_path, out_mp4, ra
     res_tier = "4K" if max(W_im, H_im) >= 3400 else "2K"
     meta = {
         "title": title, "character": character, "look_label": look_label, "layout": layout,
-        "w": int(W_im), "h": int(H_im), "dims_str": f"{W_im}×{H_im}", "res_tier": res_tier,
+        "w": int(W_im), "h": int(H_im), "stage_h": round(1680 * H_im / W_im), "stage_top": 96 + (945 - round(1680 * H_im / W_im)) // 2, "dims_str": f"{W_im}×{H_im}", "res_tier": res_tier,
         "center_x": round(cx, 1), "eye_y": round(ey, 1), "nose_y": round(ny, 1), "lip_y": round(ly, 1),
         "eye_L": eye_L, "eye_R": eye_R, "panel_x0": pr[0], "panel_x1": pr[2],
         "eye_badge": badge("eye_level"), "nose_badge": badge("nose_level"), "lip_badge": badge("lip_level"),

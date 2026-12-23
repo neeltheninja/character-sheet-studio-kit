@@ -416,11 +416,18 @@
     [$('lpL'), $('lpR'), $('lvlImg')].forEach(im => { im.style.width = W0 + 'px'; im.style.height = H0 + 'px'; });
   }
 
+  // body join, right-column join and right-column split, from the panels measured on this character's anchor
+  function panelEdges(x, lay, sx, sy) {
+    const p = (x && ((x.look && x.look.panel_rects) || x.char.panels)) || null, c = p && p.center, u = p && p.upper;
+    if (c) return [c[0], u ? u[0] : W0, u ? u[3] : Math.round(786 * sy)];
+    return lay === '3view' ? [Math.round(1414 * sx), W0, 0] : [Math.round(1072 * sx), Math.round(2252 * sx), Math.round(786 * sy)];
+  }
+
   function focusRect(fid, imm = false) {
     syncDims();
     const x = cur(), lay = (x && x.char.layout) || '5view', lm = getLm(), cp = lm && lm.portraits && lm.portraits.center;
     const sx = W0 / 2828, sy = H0 / 1590;
-    const bx = Math.round((lay === '3view' ? 1414 : 1072) * sx), cx1 = lay === '3view' ? W0 : Math.round(2252 * sx), rsy = Math.round(786 * sy);
+    const [bx, cx1, rsy] = panelEdges(x, lay, sx, sy);
     const map = {
       full: [0, 0, W0, H0],
       center: [bx, 0, cx1, H0],
@@ -478,9 +485,9 @@
     const parts = [];
 
     if (S.guides.joins) {
-      if (lay === '3view') parts.push(`<line x1="${Math.round(1414*sx)}" y1="0" x2="${Math.round(1414*sx)}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
+      const [bx, cx1, rsy] = panelEdges(x, lay, sx, sy);
+      if (lay.startsWith('3view')) parts.push(`<line x1="${bx}" y1="0" x2="${bx}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
       else {
-        const bx = Math.round(1072*sx), cx1 = Math.round(2252*sx), rsy = Math.round(786*sy);
         parts.push(`<line x1="${bx}" y1="0" x2="${bx}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
         parts.push(`<line x1="${cx1}" y1="0" x2="${cx1}" y2="${H0}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
         parts.push(`<line x1="${cx1}" y1="${rsy}" x2="${W0}" y2="${rsy}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 6" opacity="0.55"/>`);
@@ -521,7 +528,7 @@
       });
     }
     if (S.guides.sole && lm && lm.bodies && lm.bodies.front) {
-      const bx = Math.round((lay === '3view' ? 1414 : 1072) * sx), sy_f = lm.bodies.front.sole_y_locked || lm.bodies.front.sole_y_orig || lm.bodies.front.sole_y;
+      const [bx] = panelEdges(x, lay, sx, sy), sy_f = lm.bodies.front.sole_y_locked || lm.bodies.front.sole_y_orig || lm.bodies.front.sole_y;
       parts.push(`<line x1="0" y1="${sy_f}" x2="${bx}" y2="${sy_f}" stroke="#34d399" stroke-width="1.3" opacity="0.85"/>`);
     }
     if (S.guides.ruler) {
@@ -655,7 +662,7 @@
     dock.innerHTML = '';
     if (S.mode === 'compare' || S.mode === 'diff') {
       const foci = [['full', 'Full'], ['face', 'Face 1:1']];
-      if (lay !== '3view') foci.push(['upper', '3/4'], ['rear', lay === '5view-rear' ? 'Rear 180°' : 'Lower']);
+      if (!lay.startsWith('3view')) foci.push(['upper', '3/4'], ['rear', lay.startsWith('5view-rear') ? 'Rear 180°' : 'Lower']);
       foci.push(['bodies', 'Bodies']);
       foci.forEach(([id, lb]) => dock.appendChild(btn(lb, S.focus === id, () => { S.focus = id; focusRect(id); renderDock(); })));
       dock.appendChild(div());

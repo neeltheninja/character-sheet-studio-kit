@@ -1,6 +1,7 @@
 """Build studio_data.json for Character Sheet Studio Manto Artifact from resolved run state."""
 import json
 from pathlib import Path
+from .layouts import LAYOUTS, scale_layout
 
 def _to_list(v):
     if isinstance(v, list): return v
@@ -20,18 +21,31 @@ def _latest_take(takes):
             return str(k), t
     return (str(keys[-1]), takes[keys[-1]]) if keys else (None, {})
 
+GEOMETRY = {k: v["geometry_id"] for k, v in LAYOUTS.items()}
+
+def _panels(baseline, layout, dims):
+    """Panel rectangles for the Studio page: measured on the anchor when the baseline has them, else the locked ones."""
+    if isinstance(baseline.get("panels"), dict):
+        return {k: _to_list(v) for k, v in baseline["panels"].items()}
+    return {k: list(v) for k, v in scale_layout(layout if layout in LAYOUTS else "5view", int(dims[0]), int(dims[1]))["rear_panels"].items()}
+
 def build_studio_data(rs, title_override=None, qc_files=None):
     qc_files = qc_files or {}
     setup = rs.get("setup", {}) if isinstance(rs.get("setup"), dict) else {}
     layout = setup.get("layout") or "5view"
-    geometry_id = setup.get("geometry_id") or {"5view": "f8-neck-v1", "3view": "f3-neck-v1", "5view-rear": "f8-neck-rear-v1"}.get(layout, "f8-neck-v1")
+    geometry_id = setup.get("geometry_id") or GEOMETRY.get(layout, "f8-neck-v1")
     wave_a_model = setup.get("wave_a_model") or "seedream-5-5"
     wave_b_model = setup.get("wave_b_model") or wave_a_model
     heading = title_override or (rs.get("about", {}) or {}).get("title") or "Character Sheet Studio"
 
     chars_in = rs.get("characters", {}) if isinstance(rs.get("characters"), dict) else {}
     characters = []
+    run_layout, run_geometry = layout, geometry_id
     for slug in sorted(chars_in.keys()):
+        # a character may use its own layout inside one run
+        own = (chars_in[slug] or {}).get("body_fit") if isinstance(chars_in[slug], dict) else None
+        layout = (own.get("layout") if isinstance(own, dict) else None) or run_layout
+        geometry_id = GEOMETRY.get(layout, run_geometry) if layout != run_layout else run_geometry
         ch = chars_in[slug]
         if not isinstance(ch, dict): continue
         name = ch.get("name") or slug.replace("_", " ").title()
@@ -80,7 +94,7 @@ def build_studio_data(rs, title_override=None, qc_files=None):
                 "model": lo.get("model") or (wave_a_model if lk == "D1" else wave_b_model),
                 "take_id": t_id, "verdict": qc.get("verdict") or ("ANCHOR" if lk == "D1" else "PASS"),
                 "zero_change_proof": qc.get("zero_change_proof"), "landmarks_qc": qc.get("landmarks_qc"),
-                "final_qc": qc.get("final_qc"), "locks": qc.get("locks"),
+                "final_qc": qc.get("final_qc"), "locks": qc.get("locks"), "panel_rects": qc.get("panel_rects"),
                 "changed_islands": _to_list(qc.get("changed_islands")), "elapsed_s": qc.get("elapsed_s"),
             })
 
@@ -92,8 +106,10 @@ def build_studio_data(rs, title_override=None, qc_files=None):
             res_tier = baseline.get("resolution_tier") or ("4K" if max(dims) >= 3400 else "2K")
             characters.append({"slug": slug, "name": name, "layout": layout, "geometry_id": geometry_id,
                                "width": int(dims[0]), "height": int(dims[1]), "resolution_tier": res_tier,
-                               "anchor_image": anchor_url, "baseline": baseline, "looks": looks_out})
+                               "panels": _panels(baseline, layout, dims), "anchor_image": anchor_url, "baseline": baseline, "looks": looks_out})
 
+    used = {c["layout"] for c in characters}
+    layout, geometry_id = (characters[0]["layout"], characters[0]["geometry_id"]) if len(used) == 1 else (run_layout, run_geometry)
     total_looks = sum(len(c["looks"]) for c in characters)
     w_top = characters[0]["width"] if characters else 2828
     h_top = characters[0]["height"] if characters else 1590

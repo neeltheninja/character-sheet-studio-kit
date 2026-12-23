@@ -1,8 +1,12 @@
 """Validate one look before dispatch. Enforces the single-generation one-sheet contract."""
-LAYOUT = {"5view": "f8-neck-v1", "3view": "f3-neck-v1", "5view-rear": "f8-neck-rear-v1"}
+from .layouts import LAYOUTS
+
+LAYOUT = {k: v["geometry_id"] for k, v in LAYOUTS.items()}
 OPEN = {
-    "A": "Render the entire supplied layout as one complete 16:9 photographic character sheet in a single image.",
-    "B": "Edit the entire 16:9 sheet in @Image1 and return one complete image with every region in place.",
+    ("A", "16:9"): "Render the entire supplied layout as one complete 16:9 photographic character sheet in a single image.",
+    ("A", "21:9"): "Turn @Image1 into one complete photographic character sheet in a single image, keeping its exact canvas shape and every panel border exactly where it is drawn.",
+    ("B", "16:9"): "Edit the entire 16:9 sheet in @Image1 and return one complete image with every region in place.",
+    ("B", "21:9"): "Edit the entire 21:9 sheet in @Image1 and return one complete image with every region in place.",
 }
 
 def check(condition, message):
@@ -30,8 +34,9 @@ def validate(setup, look, take_id):
     job = t.get("dispatch", {})
     check(isinstance(job, dict) and set(job) == {"wave", "calls", "n_iterations", "target", "canvas", "reference", "save_to"}, "expected one dispatch object")
     wave = job["wave"]
-    check(wave in OPEN and text.startswith(OPEN[wave]), "missing full-sheet instruction")
-    check(job["calls"] == job["n_iterations"] == 1 and job["target"] == "whole_sheet" and job["canvas"] == "16:9", "split or repeated render")
+    check((wave, job["canvas"]) in OPEN, "canvas must be 16:9 or 21:9")
+    check(text.startswith(OPEN[wave, job["canvas"]]), "missing full-sheet instruction for this sheet shape")
+    check(job["calls"] == job["n_iterations"] == 1 and job["target"] == "whole_sheet", "split or repeated render")
     target = setup.get("template_url") if wave == "A" else t.get("parent")
     check(isinstance(target, str) and target and job["reference"] == target, "use exact uncut template or parent")
     path = job["save_to"]

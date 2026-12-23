@@ -1,10 +1,11 @@
-"""Unified CLI for character-sheet-studio-kit v2.1 (`python -m csstudio <cmd>`)."""
+"""Unified CLI for character-sheet-studio-kit v2.3 (`python -m csstudio <cmd>`)."""
 import argparse, json
 from pathlib import Path
 from .baseline import measure_baseline
-from .composite import run_pixel_lock
+from .composite import require_official, run_pixel_lock
 from .cutout import run_cutout
 from .layers import compose_layers, prep_binary_mask
+from .fit import PRESETS, build_fit_guide, check_fit
 from .layouts import LAYOUTS
 from .rear_guide import build_rear_guide
 from .sheet_gate import validate
@@ -12,11 +13,12 @@ from .sketch import draw_coord_grid, draw_sketch
 from .studio_data import build_studio_data
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="csstudio", description="Character Sheet Studio Kit v2.1 CLI (2K & 4K · Seedream 5.5 + Nano Banana 3)")
+    ap = argparse.ArgumentParser(prog="csstudio", description="Character Sheet Studio Kit v2.3 CLI (2K & 4K · Seedream 5.5 + Nano Banana 3)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("baseline")
     p.add_argument("anchor"); p.add_argument("--layout", choices=tuple(LAYOUTS), default="5view"); p.add_argument("--out", default="baseline.json")
+    p.add_argument("--fit", default=None, help="fit.json of the guide this anchor was made from")
 
     p = sub.add_parser("cutout")
     p.add_argument("src"); p.add_argument("out_rgba"); p.add_argument("preview_jpg")
@@ -41,13 +43,29 @@ def main(argv=None):
     p.add_argument("--occluder-matte", default=None, help="Optional NB3 transparent RGBA foreground occluder shield")
     p.add_argument("--out", required=True); p.add_argument("--diag", required=True)
     p.add_argument("--report", required=True); p.add_argument("--diff-out", default=None)
+    p.add_argument("--baseline", default=None, help="baseline.json of this same anchor: use its measured panel edges")
 
     p = sub.add_parser("layer-comp")
     p.add_argument("--manifest", required=True); p.add_argument("--out", required=True)
     p.add_argument("--report", default=None); p.add_argument("--layout", choices=tuple(LAYOUTS), default="5view")
+    p.add_argument("--baseline", default=None, help="baseline.json of this same anchor: use its measured panel edges")
 
     p = sub.add_parser("rear-guide")
     p.add_argument("donor"); p.add_argument("out"); p.add_argument("--target-size", default=None, help="Optional WxH e.g. 3840x2160")
+
+    p = sub.add_parser("fit-guide", help="Placement guide in which this body fills both body panels, chin to shoes")
+    p.add_argument("--preset", choices=tuple(PRESETS), required=True); p.add_argument("--out", required=True); p.add_argument("--report", required=True)
+    p.add_argument("--layout", choices=tuple(LAYOUTS), required=True, help="The layout the user chose. Its panels stay; a body that needs wider panels makes the sheet 21:9")
+    p.add_argument("--garment", default=None, help='JSON, e.g. {"top":"waist","hem":0.99,"half":0.33}')
+    p.add_argument("--prop", default=None, help='JSON, e.g. {"side":"viewer_left","top":1.12,"half":0.02}')
+    p.add_argument("--headwear", default=None, help='JSON in fractions of head height, e.g. {"name":"turban","rise":0.28,"half":0.48}')
+    p.add_argument("--body", default=None, help="Body sentence for the prompt, below the neck only; replaces the preset's")
+    p.add_argument("--identity", default="@Image1", help="Where facial proportions come from: @Image1, or 'the description' for a text-only character")
+    p.add_argument("--set", default=None, help="JSON with measured proportions that replace the preset's")
+    p.add_argument("--height", type=int, default=2160, help="Guide height in pixels: 2160 for 4K, 1590 for 2K"); p.add_argument("--mask-out", default=None)
+
+    p = sub.add_parser("fit-check", help="Measure a returned sheet against its fit-guide report; exit 2 on FAIL")
+    p.add_argument("sheet"); p.add_argument("--fit", required=True); p.add_argument("--out", default=None)
 
     p = sub.add_parser("gate"); p.add_argument("plan_json")
 
@@ -65,7 +83,7 @@ def main(argv=None):
 
     args = ap.parse_args(argv)
     if args.cmd == "baseline":
-        print(json.dumps(measure_baseline(args.anchor, args.layout, args.out), indent=2))
+        print(json.dumps(measure_baseline(args.anchor, args.layout, args.out, args.fit), indent=2))
     elif args.cmd == "cutout":
         print(json.dumps(run_cutout(args.src, args.out_rgba, args.preview_jpg, args.mode, args.top_frac, args.t, args.alpha_thresh, args.match_aspect), indent=2))
     elif args.cmd == "sketch":
@@ -77,11 +95,23 @@ def main(argv=None):
     elif args.cmd == "mask-prep":
         print(json.dumps(prep_binary_mask(args.mask, args.width, args.height, args.out, args.dilate), indent=2))
     elif args.cmd == "composite":
-        print(json.dumps(run_pixel_lock(args.anchor, args.cand, args.out, args.diag, args.report, args.layout, args.d1_anchor, args.config, args.retinex_detail, args.diff_out, args.edit_mask, args.occluder_matte), indent=2))
+        if not args.baseline: require_official(args.anchor, args.layout)
+        print(json.dumps(run_pixel_lock(args.anchor, args.cand, args.out, args.diag, args.report, args.layout, args.d1_anchor, args.config, args.retinex_detail, args.diff_out, args.edit_mask, args.occluder_matte, args.baseline), indent=2))
     elif args.cmd == "layer-comp":
-        print(json.dumps(compose_layers(args.manifest, args.out, args.report, args.layout), indent=2))
+        if not args.baseline:
+            m = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+            require_official(m["base"], m.get("layout", args.layout))
+        print(json.dumps(compose_layers(args.manifest, args.out, args.report, args.layout, args.baseline), indent=2))
     elif args.cmd == "rear-guide":
         print(json.dumps(build_rear_guide(args.donor, args.out, args.target_size), indent=2))
+    elif args.cmd == "fit-guide":
+        js = lambda v: json.loads(v) if v else None
+        print(json.dumps(build_fit_guide(args.preset, args.out, args.report, args.layout, js(args.garment), js(args.prop), js(args.headwear), js(args.set),
+                                         args.height, args.mask_out, args.body, args.identity), indent=2, ensure_ascii=False))
+    elif args.cmd == "fit-check":
+        r = check_fit(args.sheet, args.fit, args.out)
+        print(json.dumps(r, indent=2, default=int))
+        raise SystemExit(2 if r["verdict"] == "FAIL" else 0)
     elif args.cmd == "gate":
         d = json.loads(Path(args.plan_json).read_text(encoding="utf-8"))
         print("DIRECT WHOLE-SHEET REQUESTS:", validate(d["setup"], d["look"], str(d["take_id"])))

@@ -19,7 +19,7 @@ orig = cv2.imread(str(anchor_2k))
 assert orig is not None and orig.shape[:2] == (1590, 2828)
 
 td = Path(tempfile.mkdtemp(prefix="csstudio_v21_"))
-print("Running csstudio v2.1 10-Case Dual-Engine (2K & 4K · Seedream 5.5 + NB3) Stress Suite in", td)
+print("Running csstudio v2.3 10-Case Dual-Engine (2K & 4K · Seedream 5.5 + NB3) Stress Suite in", td)
 
 # 1. Real 2K baseline + landmarks
 vb = measure_baseline(anchor_2k, "5view-rear", td / "base_2k.json")
@@ -85,7 +85,7 @@ print("[PASS 5/10] NB3 Level-2 Sketch Annotation & Coord Grid: PASS")
 
 # 6. NB3 Level-3 Binary Edit Mask (`--edit-mask`) + SIFT RGBA Occluder Shield (`--occluder-matte`)
 mask_im = np.zeros((1590, 2828), dtype=np.uint8)
-mask_im[1100:1590, 1072:2252] = 255  # restrict edit strictly to center sweater/collar!
+mask_im[1100:1590, 1110:2214] = 255  # the center sweater only; the lock widens a mask by 22 px, so stay that far inside the panel
 cv2.imwrite(str(td / "raw_mask.png"), mask_im)
 mp = prep_binary_mask(td / "raw_mask.png", 2828, 1590, td / "edit_mask.png", dilate_px=6)
 # Build RGBA occluder protecting Victor's chin/beard tip inside center
@@ -151,4 +151,5 @@ look = {"prompt": "Render the entire supplied layout as one complete 16:9 photog
 assert validate(setup, look, "1") == 1
 cv2.imwrite(str(td / "crop.png"), orig[20:1300, 0:536])
 assert run_cutout(td / "crop.png", td / "co.png", td / "co.jpg", mode="auto", match_aspect="3840x2160")["size"][0] > 0
-print("[PASS 10/10] sheet_gate + 4K-aspect cutout passed! ALL 10 TESTS 100% GREEN!")
+print("[PASS 10/10] sheet_gate + 4K-aspect cutout")
+print("ALL 10 TESTS PASSED" if real_raw_2k and real_raw_2k.exists() else "7 TESTS PASSED, 3 SKIPPED (2, 3 and 6 need a real edited sheet as second argument)")
