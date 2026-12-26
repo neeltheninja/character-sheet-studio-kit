@@ -18,8 +18,8 @@ real_anchor_4k = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 orig = cv2.imread(str(anchor_2k))
 assert orig is not None and orig.shape[:2] == (1590, 2828)
 
-td = Path(tempfile.mkdtemp(prefix="csstudio_v21_"))
-print("Running csstudio v2.3 10-Case Dual-Engine (2K & 4K · Seedream 5.5 + NB3) Stress Suite in", td)
+td = Path(tempfile.mkdtemp(prefix="csstudio_v24_"))
+print("Running csstudio v2.4 10-Case Dual-Engine (2K & 4K · Seedream 5.5 + NB3) Stress Suite in", td)
 
 # 1. Real 2K baseline + landmarks
 vb = measure_baseline(anchor_2k, "5view-rear", td / "base_2k.json")
@@ -138,9 +138,20 @@ cv2.imwrite(str(td / "raw_pin.png"), cand_pin)
     "rear_head": {"allow": {"clip": "185,285 285,285 285,350 185,350"}, "detail": {"pin": "212,312 258,312 258,322 212,322"}}}}))
 rep_pin = run_pixel_lock(anchor_2k, td / "raw_pin.png", td / "lock_pin.png", td / "diag_pin.png", td / "qc_pin.json", layout="5view-rear")
 assert rep_pin["verdict"] == "PASS" and rep_pin["locks"]["rear_head"]["ok"] is True
+def as_3view(src, dst):
+    """The same sheet as a real 3-panel one: each body and the frontal close-up on its own wall, padded to the wider panels."""
+    z = cv2.imread(str(src))
+    if z.shape[:2] != (1590, 2828):
+        z = cv2.resize(z, (2828, 1590), interpolation=cv2.INTER_AREA)
+    wide = lambda q, w: cv2.copyMakeBorder(q, 0, 0, (w - q.shape[1]) // 2, w - q.shape[1] - (w - q.shape[1]) // 2, cv2.BORDER_REPLICATE)
+    cv2.imwrite(str(dst), np.hstack([wide(z[:, 4:532], 707), wide(z[:, 540:1068], 707), wide(z[:, 1076:2248], 1414)]))
+    return dst
+raw9 = real_raw_2k or td / "raw_acc.png"
 for lay in ("5view", "3view"):
-    rl = run_pixel_lock(anchor_2k, real_raw_2k or td / "raw_acc.png", td / f"lock_{lay}.png", td / f"diag_{lay}.png", td / f"qc_{lay}.json", layout=lay)
-    assert rl["verdict"] == "PASS" and rl["zero_change_proof"]["outside_max_diff"] == 0
+    pair = (anchor_2k, raw9) if lay == "5view" else (as_3view(anchor_2k, td / "a3.png"), as_3view(raw9, td / "r3.png"))
+    rl = run_pixel_lock(*pair, td / f"lock_{lay}.png", td / f"diag_{lay}.png", td / f"qc_{lay}.json", layout=lay, keep_faces=True)
+    assert rl["verdict"] == "PASS" and rl["zero_change_proof"]["outside_max_diff"] == 0, (lay, rl["verdict"], rl.get("faces_touched"), rl["final_qc"])
+    assert all(q["max_rgb_diff"] == 0 for q in rl["landmarks_qc"]["portraits"]["center"]["locked"].values())
 print("[PASS 9/10] Rear-only barrette detail + 5view + 3view layouts: ALL PASS")
 
 # 10. sheet_gate + cutout

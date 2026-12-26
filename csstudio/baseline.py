@@ -14,7 +14,7 @@ def place_probes(im, cfg, wall, landmarks):
     for key in cfg["skin_boxes"]:
         name, dx, dy, w, h = spots[key]
         f, (x0, y0, x1, y1) = landmarks["portraits"].get(name, {}), cfg["portraits"][name]
-        if f.get("method", "").startswith("haar"):
+        if f.get("method", "").startswith(("yunet", "haar")):
             d, cx, cy = f["ipd_px"], (f["eye_L"][0] + f["eye_R"][0]) / 2, f["eye_level_y"]
             box = (max(x0, cx + (dx - w) * d), max(y0, cy + (dy - h) * d), min(x1, cx + (dx + w) * d), min(y1, cy + (dy + h) * d))
             if box[2] - box[0] > 8 and box[3] - box[1] > 8:

@@ -1,4 +1,4 @@
-# character-sheet-studio-kit (`csstudio` v2.3)
+# character-sheet-studio-kit (`csstudio` v2.4)
 
 Dual-engine (**Nano Banana 3 + Seedream 5.5**) and dual-resolution (**native `2K` & `4K`**) toolkit for **Single-Generation Studio Character Sheets**, 16:9 and 21:9 (`5view`, `3view`, and `5view-rear`).
 
@@ -25,37 +25,25 @@ Dual-engine (**Nano Banana 3 + Seedream 5.5**) and dual-resolution (**native `2K
    - Native `2K` & `4K` single-file `< 1 MiB` Manto Studio UI (`Compare` · `Levels` stacked Eye/Nose/Lip micro-strips · `0-Diff` zero-CORS GPU binary proof · `Proof` dossier · `8×` Split Loupe · `window.frameo` Redo popover).
    - 20-second 1920×1080 30 fps HyperFrames + GSAP 3.14.2 verification MP4 with stereo studio sound design and zero lint findings.
 
-## Body fit: any body, garment or prop (new in v2.3)
-
-Two rules hold for every person, in all three layouts:
-
-1. **The two left panels are filled by the body.** The top edge of the image cuts at the chin and the shoes stand just above the bottom edge.
-2. **The faces are never narrowed.** A body that needs wider panels makes the sheet wider, from 16:9 to 21:9. The close-ups stay at official size or larger.
-
-`fit-guide` draws the placement guide for one character and writes the prompt text that belongs to it. `fit-check` measures the returned sheet against that guide.
-
-| Character | Option | `5view`, `5view-rear` | `3view` |
-|---|---|---|---|
-| Lean, average, age 10-12 | `adult_lean`, `adult_average`, `youth_10_12` | 16:9 | 16:9 |
-| Child 4-9, toddler | `child_4_6`, `child_7_9`, `toddler_2_3` | 21:9 | 16:9 |
-| Dwarfism, broad, plus-size | `adult_dwarfism`, `adult_broad`, `adult_plus` | 21:9 | 21:9 |
-| Coat, cape, skirt | `--garment '{"top":"shoulder","hem":0.93,"half":0.21}'` | by width | by width |
-| Full-length veil or raised hood | `--garment '{"name":"veil","top":"crown","hem":0.98,"half":0.25}'` | 21:9 | 21:9 |
-| Staff, walking stick, shield | `--prop '{"name":"staff","side":"viewer_left","top":1.12,"half":0.02}'` | by width | by width |
-| Turban, hat, crown | `--headwear '{"name":"turban","rise":0.22,"half":0.46}'` | close-ups make room | close-ups make room |
-
-- Garment and prop numbers are fractions of standing height. `half` is half the width. A prop's `top` is measured up from the floor; one taller than the chin leaves through the top edge, like the head. Headwear numbers are fractions of head height.
-- `--set '{"hw":[...]}'` replaces a preset's proportions with ones measured from a reference.
-- `verdict`: `OK`, `TUCKED` (the garment or prop is drawn closer to the body, see `tucked`) or `ASK` (it cannot fit; `ask` says why).
-- 21:9 sheets: pass the guide **first** and leave the aspect ratio out. Seedream 5.5 returned 4096x1754 at 4K and 3240x1388 at 2K, Nano Banana 3 6122x2624 at 4K.
-- `fit-check` exits 2 on `FAIL`.
+## Body fit and face proportion (v2.4)
 
 ```bash
-python3 -m csstudio fit-guide --preset adult_dwarfism --layout 5view-rear --out guide.png --report fit.json
-python3 -m csstudio fit-check sheet.png --fit fit.json --out fit_check.json
-python3 -m csstudio baseline sheet.png --layout 5view-rear --fit fit.json --out baseline.json
-python3 tests/test_fit.py
+# 1. Real proportions of an uploaded body or older sheet, one crop per figure
+python3 -m csstudio fit-measure upload.png --out body.json --crops hero
+# 2. Guide with this person's face and body in it; chooses 16:9 or 21:9
+python3 -m csstudio fit-guide --layout 5view-rear --body-ref body.json --wear keep --face hero_face.png --out guide.png --report fit.json
+#    no body reference: a preset, plus anything wider than the body
+python3 -m csstudio fit-guide --layout 5view-rear --preset adult_average --face face.png \
+  --garment '{"name":"varsity jacket","top":"shoulder","hem":0.55,"half":0.18}' --out guide.png --report fit.json
+# 3. Check the returned sheet, face width included
+python3 -m csstudio fit-check sheet.png --fit fit.json --diag board.jpg --out fit_check.json
+# 4. Free repairs
+python3 -m csstudio face-fix sheet.png --fit fit.json --out sheet_f.png
+python3 -m csstudio wall-fix sheet_f.png --fit fit.json --out sheet_w.png
 ```
+
+- 21:9 sheets: send the guide as the **only** image and leave the aspect ratio out. For a further reference, `pad-ref` it to the sheet's shape and make its size known to the image tool first.
+- Faces are found with YuNet by Shiqi Yu (OpenCV Zoo, MIT); model and licence are in `csstudio/assets/`.
 
 ## CLI Reference
 
@@ -72,7 +60,7 @@ python3 -m csstudio sketch anchor.png --out coords.jpg --coords
 uv run --with opencv-contrib-python-headless --with numpy --with scipy --with pillow \
   python3 -m csstudio composite \
     --anchor anchor.png --baseline baseline.json --d1-anchor anchor.png --cand raw.png \
-    [--edit-mask edit_mask.png] [--occluder-matte occ_rgba.png] [--retinex-detail] \
+    [--keep-faces] [--edit-mask edit_mask.png] [--occluder-matte occ_rgba.png] [--retinex-detail] \
     --layout 5view-rear --out pixel_locked.png --diag qc_diag.png --report qc.json
 
 # 4. NB3 Non-Destructive Transparent RGBA Layer Stack Compositor (0 extra sheet credits!)
@@ -83,8 +71,10 @@ python3 -m csstudio verify-video --anchor anchor.png --locked pixel_locked.png -
   --character "Victor Tillman" --look-label "D1 → D2" --out verification_reel.mp4
 
 # 6. Build studio_data.json for Manto Character Sheet Studio artifact
-python3 -m csstudio studio-data --run-state run_state.json --qc-map qc_map.json --data-out studio_data.json
+python3 -m csstudio studio-data --run-state run_state.json --qc-map qc_map.json --baseline-map baseline_map.json --data-out studio_data.json
 
-# 7. Run all 10 dual-resolution / dual-engine stress tests
+# 7. Tests: body fit (no photos needed), faces (any finished sheets), pixel lock (a 2828x1590 sheet)
+python3 tests/test_fit.py
+python3 tests/test_faces.py 5view-rear:sheet.png
 python3 tests/test_suite.py anchor_2k.png [d2_real_raw.png]
 ```

@@ -3,7 +3,9 @@ import json, time
 from pathlib import Path
 import cv2
 import numpy as np
+from scipy import ndimage
 from .align import align_body_figure_silhouette, align_portrait_robust, align_rear_fixed_context, align_rgba_occluder_to_bgr
+from .faces import face_points
 from .joins import measure_joins
 from .landmarks import measure_landmark_proof
 from .layouts import REAR_LAYOUT, bright_line_rows, lab_median, scale_layout, strip_white_border_line, studio_wall_mask, to_lab, uniform_wall_color_match
@@ -68,6 +70,50 @@ def require_official(sheet, layout):
     if off:
         raise SystemExit(f"This sheet's panels are not at the official positions {off}: add --baseline baseline.json")
 
+def face_shield(panel_bgr, edited_bgr):
+    """Soft mask of the face itself, forehead to chin, from this panel's own landmarks; None without a face.
+    Beside the jaw a clear change is the edit itself (an old collar going away), so there only small drift is held back."""
+    f = face_points(panel_bgr, strict=True)
+    if f is None:
+        return None
+    x, y, w, h = f["box"]
+    top, low = y - .04 * h, max(y + h, f["chin_y"])
+    yy, xx = np.mgrid[0:panel_bgr.shape[0], 0:panel_bgr.shape[1]].astype(np.float32)
+    r = np.sqrt(((xx - (x + w / 2)) / (.56 * w)) ** 2 + ((yy - (top + low) / 2) / (.53 * (low - top))) ** 2)
+    # and the eye, nose and mouth bands the proof looks at, which reach past a turned face
+    (lx, ly), (rx, ry), (nx, ny), a, b = f["points"]
+    d, ey, my, soft = f["ipd"], (ly + ry) / 2, (a[1] + b[1]) / 2, max(3.0, .10 * f["ipd"])
+    m = np.zeros(panel_bgr.shape[:2], np.uint8)
+    for x0, y0, x1, y1 in ((min(lx, rx) - .36 * d, ey - .20 * d, max(lx, rx) + .36 * d, ey + .20 * d), (nx - .40 * d, ny - .22 * d, nx + .40 * d, ny + .18 * d), (nx - .48 * d, my - .19 * d, nx + .48 * d, my + .21 * d)):
+        cv2.rectangle(m, (int(x0 - soft), int(y0 - soft)), (int(x1 + soft), int(y1 + soft)), 1, -1)
+    m = cv2.copyMakeBorder(m, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+    bands = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 5)[1:-1, 1:-1] / soft, 0, 1)
+    big = np.linalg.norm(to_lab(panel_bgr) - to_lab(edited_bgr), axis=2) > 14
+    k = max(2, int(.05 * d))
+    big = ndimage.binary_dilation(ndimage.binary_opening(big & (r > .74) & (yy > ey), iterations=max(1, k // 4)), iterations=k)
+    oval = np.clip((1.06 - r) / .12, 0, 1) * (1 - np.clip(cv2.GaussianBlur(big.astype(np.float32), (0, 0), max(1.0, k / 3)) * 1.6, 0, 1))
+    return np.maximum(oval, bands)
+
+def left_beside_window(o_bgr, c_bgr, allowed, rule):
+    """Old clothing the new take has replaced but the window does not reach: a clear change that touches the window from outside. Boxes in panel pixels."""
+    if not allowed.any():
+        return []
+    h, w = allowed.shape
+    d = np.linalg.norm(cv2.GaussianBlur(to_lab(o_bgr), (0, 0), max(1.0, h / 700)) - cv2.GaussianBlur(to_lab(c_bgr), (0, 0), max(1.0, h / 700)), axis=2) > 16
+    keep = np.zeros((h, w), np.uint8)
+    for p in (rule.get("protect") or {}).values():
+        cv2.fillPoly(keep, [np.int32([[float(v) for v in q.split(",")] for q in p.split()])], 1)
+    k = max(3, h // 200)
+    out = ndimage.binary_opening(d & ~allowed & ~ndimage.binary_dilation(keep > 0, iterations=k), iterations=max(2, h // 330))
+    lab, n = ndimage.label(ndimage.binary_dilation(out, iterations=k))
+    edge = ndimage.binary_dilation(allowed, iterations=3 * k)
+    boxes = []
+    for i, s in enumerate(ndimage.find_objects(lab), 1):
+        blob = (lab[s] == i) & out[s]
+        if blob.sum() > .0008 * h * w and (blob & edge[s]).any():
+            boxes.append([int(s[1].start), int(s[0].start), int(s[1].stop), int(s[0].stop)])
+    return boxes
+
 def _load_edit_mask(path, W, H):
     m = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if m is None: raise FileNotFoundError(f"Cannot read edit_mask: {path}")
@@ -78,7 +124,7 @@ def _load_edit_mask(path, W, H):
     return cv2.dilate(b.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))) > 0
 
 def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view", d1_anchor=None,
-                   config_path=None, retinex_detail=False, diff_out=None, edit_mask=None, occluder_matte=None, baseline=None):
+                   config_path=None, retinex_detail=False, diff_out=None, edit_mask=None, occluder_matte=None, baseline=None, keep_faces=False):
     t0 = time.time()
     cfg_tune = json.loads(Path(config_path).read_text(encoding="utf-8")) if config_path else {}
     use_retinex = bool(retinex_detail or cfg_tune.get("retinex_detail", False))
@@ -166,6 +212,16 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
             comp_r, al_r, rep["locks"][k] = guard_panel(o_r, comp_r, al_r, windows[k])
             cinfo["bit_exact_pct"] = round(100.0 * float((comp_r == o_r).all(axis=2).mean()), 4)
             cinfo["edit_area_pct"] = round(100.0 * float((al_r > 0).mean()), 4)
+            beside = left_beside_window(o_r, c_al, windows[k][0], permissions[k]) if windows[k][0].any() else []
+            if beside:
+                rep["locks"][k]["left_behind"] = list(rep["locks"][k].get("left_behind") or []) + beside
+                rep["locks"][k]["ok"] = False
+        if (keep_faces or cfg_tune.get("keep_faces")) and k != "rear_head":
+            m = face_shield(o_r, comp_r)
+            if m is not None:
+                comp_r = np.where(m[..., None] >= 1, o_r, np.rint(o_r * m[..., None] + comp_r * (1 - m[..., None]))).astype(np.uint8)
+                al_r = al_r * (1 - m)
+                rep.setdefault("faces_kept", []).append(k)
         out[y0:y1, x0:x1] = comp_r
         alpha_full[y0:y1, x0:x1] = al_r
         rep["panels"][k] = {"align": ainfo, "comp": cinfo}
@@ -190,6 +246,10 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
         x, y, r, b = cfg["rear_panels"][bk]
         sl = np.s_[y:b, x:r]
         out[sl], alpha_full[sl], rep["locks"][bk] = guard_panel(orig[sl], out[sl], alpha_full[sl], windows[bk])
+        beside = left_beside_window(orig[sl], c_bod_al[y:b, x:r], windows[bk][0], permissions[bk])
+        if beside:
+            rep["locks"][bk]["left_behind"] = list(rep["locks"][bk].get("left_behind") or []) + beside
+            rep["locks"][bk]["ok"] = False
 
     if cfg_tune.get("allow_boxes") or cfg_tune.get("protect_quads"):
         allow_g = np.ones((Ha, Wa), dtype=bool)
@@ -290,6 +350,12 @@ def run_pixel_lock(anchor, cand, out_path, diag_path, report_path, layout="5view
         "outside_max_diff": outside_max_diff, "boxes": qc_lab,
     }
     rep["verdict"] = "PASS" if (bg_ok and panel_bg_drift <= 1.5 and outside_max_diff == 0 and occ_solid_max in (None, 0)) else "WARN_REVIEW"
+
+    # a face that moved or changed a little is never intended: a real change to it (glasses, beard) reads as edited_or_occluded
+    rep["faces_touched"] = [f"{p}.{b}" for p, v in landmarks_qc["portraits"].items() if v.get("method") == "yunet" for b, q in (v.get("locked") or {}).items() if q["status"] == "shifted_or_touched"]
+    if rep["faces_touched"]:
+        rep["verdict"] = "WARN_REVIEW"
+        rep["hint"] = "the edit reached a face: composite the same raw again with --keep-faces, unless the look changes the face itself"
 
     if rear_layout:
         if not np.array_equal(cv2.imread(str(out_path)), out):

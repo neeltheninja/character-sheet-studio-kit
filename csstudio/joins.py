@@ -8,7 +8,7 @@ from .layouts import H0, JOIN_KEYS, scale_layout, to_lab
 FOUND = 0.58  # share of the edge's length that must show the tone step
 
 
-def _edge(lab, lo, hi, step=.5):
+def _edge(lab, lo, hi, step=.5, first=False):
     """Best straight edge between columns lo and hi, along the rows of lab: (first column after the edge, share of rows showing it)."""
     k, off = 4, max(0, lo - 6)
     s = lab[:, off:hi + 6]
@@ -22,6 +22,9 @@ def _edge(lab, lo, hi, step=.5):
     d = d - (far[:, :-20] + far[:, 20:]) / 2  # a real panel edge stands out from its surroundings; hair and cloth texture does not
     share = (d > step).mean(0)
     i = int(np.argmax(share + 1e-3 * np.minimum(d, 20).mean(0)))
+    if first and (share >= FOUND).any():  # several true edges in reach: the body panels end at the first one
+        j = int(np.argmax(share >= FOUND))
+        i = j + int(np.argmax(share[j:j + 14]))
     near = np.arange(max(1, x[i] - 5), min(s.shape[1], x[i] + 6))
     sharp = np.linalg.norm(s[:, near] - s[:, near - 1], axis=2).mean(0)
     return off + int(near[int(np.argmax(sharp))]), float(share[i])
@@ -37,8 +40,10 @@ def measure_joins(im_bgr, layout, plan=None, reach=.075):
 
     def look(name, area, at, reach_px, wide=None):
         x, share = _edge(area, max(8, at - reach_px), min(area.shape[1] - 8, at + reach_px))
-        if share < FOUND and wide:  # not near the plan: look over everywhere this edge can be
-            x, share = _edge(area, int(wide[0]), int(wide[1]))
+        if wide and (share < FOUND or plan is None and share < .85):  # nothing certain near the expected place: look over everywhere this edge can be, and take the clearly better one
+            x2, share2 = _edge(area, int(wide[0]), int(wide[1]), first=name == "body_join_x")
+            if share < FOUND or share2 > share + .12:
+                x, share = x2, share2
         found[name] = share >= FOUND
         joins[name] = int(x) if found[name] else int(at)
     look("body_join_x", lab, start["body_join_x"], int(reach * W), (.345 * W, .73 * W if start["right_join_x"] is None else .69 * W))

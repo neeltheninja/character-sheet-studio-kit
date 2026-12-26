@@ -4,10 +4,14 @@ import cv2
 import numpy as np
 from scipy import ndimage
 from .align import edge_shift
+from .faces import face_count, face_points
 from .layouts import scale_layout, studio_wall_mask, to_lab
 
 def eyes_in_faces(panel_bgr, min_frac):
     """Most eyes found inside any face (front view or either profile) in this image. A real face gives 2; the back of a head gives 0."""
+    n = face_count(panel_bgr, min_frac)
+    if n is not None:
+        return 2 if n else 0
     g = cv2.createCLAHE(2.0, (8, 8)).apply(cv2.cvtColor(panel_bgr, cv2.COLOR_BGR2GRAY))
     s = min(1.0, 420.0 / max(g.shape))
     g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -44,6 +48,17 @@ def _refine_pupil(gray, box):
 
 def detect_face_levels(panel_bgr, panel_name, x0_off, y0_off):
     H, W = panel_bgr.shape[:2]
+    f = face_points(panel_bgr, strict=True)
+    if f is not None:  # glasses, beards, children and turned heads included
+        (lx, ly), (rx, ry), (nx, ny), a, b = f["points"]
+        x, y, w, h = (int(round(v)) for v in f["box"])
+        return {
+            "panel": panel_name, "role": "face", "method": "yunet", "panel_rect": [x0_off, y0_off, x0_off + W, y0_off + H],
+            "face_box": [x0_off + x, y0_off + y, x0_off + x + w, y0_off + y + h],
+            "eye_L": [round(float(x0_off + lx), 2), round(float(y0_off + ly), 2)], "eye_R": [round(float(x0_off + rx), 2), round(float(y0_off + ry), 2)],
+            "eye_level_y": round(float(y0_off + (ly + ry) / 2), 2), "ipd_px": round(f["ipd"], 2), "eye_tilt_deg": round(f["tilt_deg"], 3),
+            "nose_level_y": round(float(y0_off + ny), 2), "nose_mid_x": round(float(x0_off + nx), 2), "lip_level_y": round(float(y0_off + (a[1] + b[1]) / 2), 2),
+        }
     gray = cv2.cvtColor(panel_bgr, cv2.COLOR_BGR2GRAY)
     clahe = cv2.createCLAHE(2.0, (8, 8)).apply(gray)
     lab = to_lab(panel_bgr)

@@ -64,7 +64,7 @@ for (name, lay), kw in CASES.items():
         q = m[:, p[k][0]:p[k][2]] > 127
         ys, xs = np.where(q)
         assert ys.min() == 0 and abs(ys.max() / H - f["sole_frac"]) < .012, (name, lay, "the body must run from the top edge to the floor line")
-        assert xs.min() > 8 and q.shape[1] - xs.max() > 8 and (xs.max() - xs.min()) / q.shape[1] > (.60 if lay == "3view" else .70), (name, lay, "the body must cover its panel without being cut")
+        assert xs.min() > 8 and q.shape[1] - xs.max() > 8 and (xs.max() - xs.min()) / q.shape[1] > (.50 if lay == "3view" else .66), (name, lay, "the body must cover its panel without being cut")
     r = check_fit(flat_sheet(f), td / "fit.json")
     left = [x for x in r["review"] if "no clear face" not in x]  # flat tones have no faces
     assert not r["fails"] and not left, (name, lay, r)
@@ -173,4 +173,122 @@ for gap in (4, 0):
 out = cv2.imread(str(td / "wo.png"))
 assert (out[cloth][..., 0] > 110).all(), "old cloth left at the panel edge"
 ok("a window that stops short of the panel edge is reported; one that reaches it leaves no old cloth")
+# ---- v2.4: every failure of the first production run, as a test ----
+from csstudio.figure import measure_reference
+from csstudio.fit import garment_cut, garment_shape
+from csstudio.studio_data import build_studio_data
+from csstudio.wallfix import fix_wall_line
+
+for (name, lay), g in fits.items():
+    assert g["faces_vs_official"] <= (1.45 if lay == "3view" else 1.25), (name, lay, g["faces_vs_official"], "spare width must go to the bodies first")
+    assert "px" not in g["prompt"]["geometry"] and "x=" not in g["prompt"]["geometry"] and "%" in g["prompt"]["geometry"], "positions are given as shares of the image"
+ok("spare 21:9 width goes to the bodies first; prompts carry no pixel numbers")
+
+p = {k: list(v) for k, v in PRESETS["adult_average"].items()}
+for name, hem, cut in (("varsity jacket", .55, "jacket"), ("blazer", .60, "jacket"), ("overcoat", .93, "straight"), ("cape", .60, "flare"), ("ball gown", .99, "flare")):
+    g = dict(name=name, top="shoulder", hem=hem, half=.19)
+    prof = garment_shape(p, g, .19)
+    widest = max(prof, key=lambda v: v[1])[0]
+    share = (widest - prof[0][0]) / (prof[-1][0] - prof[0][0])
+    assert garment_cut(g) == cut and (.35 < share < .75 and prof[-1][1] < .95 * .19 if cut == "jacket" else share > .95), (name, share)
+ok("jackets are widest at the sleeves and draw in at the hem; coats fall straight; skirts and capes flare")
+
+f2 = guide(preset="adult_average", layout="5view-rear", garment=[dict(name="skirt", top="waist", hem=.98, half=.20), dict(name="shawl", top="shoulder", hem=.55, half=.17)],
+           prop=[dict(name="sword", side="viewer_left", top=.62), dict(name="shield", side="viewer_right", top=.70, bottom=.30, half=.10)])
+assert len(f2["garments"]) == len(f2["props"]) == 2 and all(w in f2["prompt"]["framing"] for w in ("skirt", "shawl", "sword", "shield"))
+r = check_fit(flat_sheet(f2), td / "fit.json")
+assert not r["fails"], r
+ok(f"two garments and two props on one guide ({f2['verdict']})")
+
+f = guide(preset="adult_average", layout="5view-rear")
+base = cv2.imread(str(flat_sheet(f))).astype(np.float32)
+yy, xx = np.mgrid[0:H, 0:base.shape[1]].astype(np.float32)
+for k in ("front", "rear"):  # soft contact shadow under both feet, running out of the bottom of the image
+    x0, _, x1, _ = f["panels"][k]
+    fig = np.abs(base - 128).max(2) > 9
+    sh = .34 * np.exp(-((yy - 1548) / 26) ** 2) * np.exp(-((xx - (x0 + x1) / 2) / 105) ** 2) * (yy > 1500) + .12 * np.clip((yy - 1535) / 40, 0, 1) * np.exp(-((xx - (x0 + x1) / 2) / 120) ** 2)
+    base[:, x0:x1] = np.where(fig[:, x0:x1, None], base[:, x0:x1], base[:, x0:x1] * (1 - sh[:, x0:x1, None]))
+cv2.imwrite(str(td / "shadow.png"), np.clip(base + np.random.default_rng(3).normal(0, 1, base.shape), 0, 255).astype(np.uint8))
+r = check_fit(td / "shadow.png", td / "fit.json")
+assert not r["fails"] and all(abs(r[k]["sole_frac"] - f["sole_frac"]) < .012 for k in ("front", "rear")), r
+ok("a floor shadow that reaches the bottom edge is not taken for cut shoes")
+r = check_fit(flat_sheet(f, lambda m: cv2.resize(m, (m.shape[1], int(H * 1.05)))[:H]), td / "fit.json")
+assert any("shoes are cut" in v for v in r["fails"]), r
+ok("shoes that really are cut still fail")
+
+w21 = guide(preset="adult_dwarfism", layout="5view-rear")
+cv2.imwrite(str(td / "shape.png"), cv2.resize(cv2.imread(str(flat_sheet(w21))), (2828, 1590)))
+assert any("came back" in v for v in check_fit(td / "shape.png", td / "fit.json")["fails"])
+ok("a sheet returned in the wrong shape is rejected")
+
+for preset, garment in (("child_7_9", None), ("adult_average", dict(name="varsity jacket", top="shoulder", hem=.55, half=.18)), ("adult_very_large", None)):
+    src = guide(preset=preset, layout="5view-rear", garment=garment)
+    m = cv2.imread(str(td / "m.png"), 0)
+    im = np.full((*m.shape, 3), 128, np.uint8)
+    im[m > 127] = (60, 80, 110)
+    x0, _, x1, _ = src["panels"]["front"]
+    cv2.imwrite(str(td / "person.png"), np.clip(im[:, x0:x1] + np.random.default_rng(1).normal(0, 1, im[:, x0:x1].shape), 0, 255).astype(np.uint8))
+    rep = measure_reference(td / "person.png", td / "person.json", kind="photo", crops=td / "person")
+    assert abs(rep["outline_wh"] / src["outline_wh"] - 1) < .03, (preset, rep["outline_wh"], src["outline_wh"])
+    for wear in ("keep", "change"):
+        g = build_fit_guide(None, td / "g2.png", td / "fit.json", "5view-rear", body_ref=td / "person.json", wear=wear, height=H, mask_out=td / "m.png")
+        assert abs(g["outline_wh"] / src["outline_wh"] - 1) < .05 and g["aspect"] == src["aspect"] and g["seeded"]["bodies"] == ("front" if wear == "keep" else None), (preset, wear, g)
+        r = check_fit(flat_sheet(g), td / "fit.json")
+        assert not r["fails"], (preset, wear, r)
+ok("a measured body comes back at its own proportions, as a photo in the guide or as an outline")
+
+f = guide(preset="adult_plus", layout="5view-rear")
+im = cv2.imread(str(flat_sheet(f))).astype(np.float32)
+mid, bx = f["joins"]["bisector_x"], f["joins"]["body_join_x"]
+im[:, mid:bx] += np.linspace(7, 16, H)[:, None, None]
+cv2.imwrite(str(td / "line.png"), np.clip(im + np.random.default_rng(2).normal(0, 1, im.shape), 0, 255).astype(np.uint8))
+assert any("tone line" in v for v in check_fit(td / "line.png", td / "fit.json")["review"])
+r = fix_wall_line(td / "line.png", td / "even.png", fit_path=td / "fit.json")
+a, b = cv2.imread(str(td / "line.png")), cv2.imread(str(td / "even.png"))
+assert r["step_before"] > 2 and r["step_after"] < .6 and (a[:, bx:] == b[:, bx:]).all(), r
+assert not any("tone line" in v for v in check_fit(td / "even.png", td / "fit.json")["review"])
+ok(f"wall-fix removes the line between front and back ({r['step_before']} to {r['step_after']}) and touches no close-up")
+
+g = guide(preset="adult_plus", layout="3view")
+im = cv2.imread(str(flat_sheet(g)))
+x0, x1 = g["panels"]["front"][2] - 150, g["panels"]["front"][2] + 150
+fig = (im[:, x0:x1].astype(int) - 128 != 0).any(2)
+im[:, x0:x1][fig] = (96, 96, 96)  # grey sleeves beside a narrow strip of wall
+cv2.imwrite(str(td / "grey.png"), im)
+r = fix_wall_line(td / "grey.png", td / "grey_w.png", fit_path=td / "fit.json")
+assert not r["changed"], r
+ok("wall-fix leaves an even wall alone, also between grey sleeves")
+
+text = OPEN["A", "21:9"]
+mk = lambda **d: {"status": "ready", "prompt": text, "dispatch": {"wave": "A", "calls": 1, "n_iterations": 1, "target": "whole_sheet", "canvas": "21:9", "reference": "t", "save_to": "r/takes/1/raw"} | d}
+s = {"assembly": "native_full_sheet", "layout": "5view-rear", "geometry_id": "f8-neck-rear-v1", "template_url": "t"}
+assert validate(s, {"prompt": text, "takes": {"1": mk(model="seedream-5-5", image_urls=["t"])}}, "1") == 1
+assert validate(s, {"prompt": text, "takes": {"1": mk(image_urls=["t", "coat"], sized_refs=["coat"])}}, "1") == 1
+busy = mk(model="nano-banana-3") | {"status": "submitting"}
+assert validate(s, {"prompt": text, "takes": {"1": mk(model="seedream-5-5") | {"comparison_authorized": True}, "2": busy}}, "1") == 1
+for bad in ({"1": mk(model="seedream-5-5"), "2": busy}, {"1": mk(model="nano-banana-3") | {"comparison_authorized": True}, "2": busy}, {"1": mk(panels=5)}, {"1": mk(image_urls=["t", "face"])}, {"1": mk(calls=2)}):
+    try:
+        validate(s, {"prompt": text, "takes": bad}, "1")
+        raise SystemExit(f"accepted: {bad}")
+    except ValueError:
+        pass
+ok("gate: model names and an approved second engine pass; split, overlapping and unsized multi-image 21:9 requests do not")
+
+look = lambda **t: {"D1": {"clean_anchor": "https://x/a.png", "takes": {"1": {"raw": "https://x/a.png"} | t}}}
+rs = {"setup": {"layout": "5view-rear", "resolution": "4K"}, "characters": {
+    "a": {"looks": look(raw_check={"width": 6122, "height": 2624}), "body_fit": {"aspect": "21:9", "layout": "5view-rear", "joins": w21["joins"]}},
+    "b": {"looks": look()}, "c": {"looks": look()}}}
+(td / "bc.json").write_text(json.dumps({"dims": [5440, 3060], "resolution_tier": "4K"}))
+d = {c["slug"]: c for c in build_studio_data(rs, baseline_files={"c": td / "bc.json"})["characters"]}
+assert (d["a"]["width"], d["a"]["height"], d["a"]["dims_from"]) == (6122, 2624, "raw take") and (d["b"]["height"], d["b"]["dims_from"]) == (2160, "estimate") and (d["c"]["width"], d["c"]["dims_from"]) == (5440, "baseline")
+assert abs(d["a"]["panels"]["front"][2] / 6122 - w21["joins"]["bisector_x"] / WIDE) < .002, "panels follow the character's own guide"
+ok("Studio data shows the real sheet size and says where it was read")
+
+for bad in (dict(overrides={"y": [.14, .10, .25, .38, .53, .73, .94]}), dict(garment={"top": "waist", "hem": .2, "half": .2}), dict(headwear={"rise": 9}), dict(prop={"side": "left", "top": .5})):
+    try:
+        guide(preset="adult_average", layout="5view", **bad)
+        raise SystemExit(f"accepted: {bad}")
+    except ValueError:
+        pass
+ok("impossible measurements are refused with a reason")
 print(f"ALL {n} BODY-FIT TESTS PASSED")

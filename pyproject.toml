@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "character-sheet-studio-kit"
-version = "2.3.0"
+version = "2.4.0"
 description = "Dual-engine (Nano Banana 3 + Seedream 5.5) 2K & 4K native character-sheet pixel-lock compositing, 7-technique VFX mask engine, NB3 RGBA layered editing, sketch/mask guides, Eye/Nose/Lip sub-pixel proofs, minimal Manto Studio UI, and HyperFrames verification video exporter."
 readme = "README.md"
 license = {text = "MIT"}
@@ -23,4 +23,4 @@ csstudio = "csstudio.cli:main"
 include = ["csstudio*"]
 
 [tool.setuptools.package-data]
-csstudio = ["assets/*.png"]
+csstudio = ["assets/*.png", "assets/*.onnx", "assets/*.txt"]
